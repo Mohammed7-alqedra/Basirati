@@ -7,7 +7,8 @@ import '../depth/colab_depth_client.dart';
 
 /// Show Near, Medium and Far using the agreed distance bands.
 class OverlayPainter extends CustomPainter {
-  OverlayPainter(this.detections, this.estimates);
+  OverlayPainter(this.detections, this.estimates, {this.showDistance = true});
+  final bool showDistance;
 
   final List<Detection> detections;
   final List<DepthEstimate> estimates;
@@ -37,7 +38,7 @@ class OverlayPainter extends CustomPainter {
           : estimate.meters < 1.5
               ? 'Near'
               : estimate.meters <= 2.5 ? 'Medium' : 'Far';
-      final color = switch (classification) {
+      final color = !showDistance ? const Color(0xFF4ADE80) : switch (classification) {
         'Near' => const Color(0xFFFF5252),
         'Medium' => const Color(0xFFFFD54F),
         'Far' => const Color(0xFF4ADE80),
@@ -55,8 +56,8 @@ class OverlayPainter extends CustomPainter {
         text: TextSpan(
           style: const TextStyle(color: Colors.white, fontSize: 13),
           children: [
-            TextSpan(text: '$label\n'),
-            TextSpan(text: distance, style: TextStyle(color: color)),
+            TextSpan(text: showDistance ? '$label\n' : label),
+            if (showDistance) TextSpan(text: distance, style: TextStyle(color: color)),
           ],
         ),
         textDirection: TextDirection.ltr,
@@ -79,5 +80,5 @@ class OverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant OverlayPainter oldDelegate) =>
-      oldDelegate.detections != detections || oldDelegate.estimates != estimates;
+      oldDelegate.detections != detections || oldDelegate.estimates != estimates || oldDelegate.showDistance != showDistance;
 }

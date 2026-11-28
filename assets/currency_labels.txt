@@ -1,0 +1,9 @@
+1 dinar
+5 dinars
+10 dinars
+20 dinars
+50 dinars
+5 qirsh
+10 qirsh
+quarter dinar
+half dinar

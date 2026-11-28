@@ -1,76 +1,35 @@
-# Baseerte AI — supplied YOLO11 detector + Colab depth
+# Basirati AI — full currency package with Colab distance
 
-The on-device detector in this branch comes from the uploaded
-`basirati_for_det(1).zip` package, not the earlier experimental
-`ultralytics_yolo` code.
+The supplied basirati_full_currency.zip is the current detection package.
+Four matching model binaries are bundled directly in assets with their ordered labels:
+- yolo11n.tflite + labels.txt: general objects (the ZIP requires this same model).
+- campus9_float32.tflite + campus9_labels.txt: stairs and eight campus classes.
+- helper_float32.tflite + helper_labels.txt: handrail while stairs are present.
+- currency_float32.tflite + currency_labels.txt: Jordanian banknotes and coins.
 
-| Component | Where it runs | File |
-| --- | --- | --- |
-| YOLO11n (320×320, TFLite) | Android phone | `lib/detection/yolo_detector.dart` |
-| Model and labels | Bundled in APK | `assets/yolo11n.tflite`, `assets/labels.txt` |
-| Camera and volume-key voice controls | Android/Flutter | `lib/main.dart`, `android/app/src/main/kotlin/com/baseerte/baseerte_ai/MainActivity.kt` |
-| Bounding boxes | Android/Flutter | `lib/ui/overlay_painter.dart` |
-| YUV420 frame -> upright JPEG | Phone, sampled while streaming | `lib/depth/frame_encoder.dart` |
-| Depth API HTTP transport | Android phone | `lib/depth/colab_depth_client.dart` |
-| Depth Anything V2 & calibration | Google Colab **only** | `Maya Alsuos update 10.ipynb` |
+The obsolete independent stairs-only model and old experimental detector are not used.
+StairsAlert confirms stairs in two of three campus checks; campus runs every third frame.
+Helper checks handrails while stairs are confirmed. Money checks up to six frames and
+requires matching results in two of the last three. RoomReader uses on-device ML Kit OCR.
 
-## Exact YOLO model included in the repository
+## Controls
 
-The supplied model is **10,688,099 bytes** with SHA-256:
-`eb9b233b9e339fb5ef83926be5c70e0f7fab286c0b30979617d8622dadc7b157`.
+- Volume Up, short: read a four-digit room number.
+- Volume Up, long (600 ms): describe general and campus objects and available distances.
+- Volume Down, single: recognize currency pieces.
+- Volume Down, double (400 ms): speak total in dinars and piasters.
 
-The original binary from the supplied ZIP is bundled directly as
-`assets/yolo11n.tflite` and loaded via `Interpreter.fromAsset`.
-No model download or Base64 reconstruction is needed.
+## Depth
 
-The model uses float32 input `[1,3,320,320]` and output `[1,84,2100]`.
+The existing independent Colab depth-only backend is retained (Maya Alsuos update 10.ipynb).
+Run the notebook in Colab, copy the API public HTTPS URL, and use the settings icon.
+The phone sends a sampled frame with general and fresh campus detections to /estimate-depth.
+Near (<1.5 m), Medium (1.5–2.5 m), Far (>2.5 m) are displayed on matching boxes.
+The handrail and currency overlays do not request distance. Object detection works offline.
 
-## Run in Google Colab
+## Build and test
 
-1. Upload/open `Maya Alsuos update 10.ipynb`.
-2. Select a GPU runtime if available and execute notebook cells 0–14.
-3. Copy the `API PUBLIC URL` ending in `.trycloudflare.com`.
-4. Open `<URL>/health` and confirm `"yolo_in_colab": false`.
-5. On your phone, open Baseerte AI, tap the **settings icon** in the
-   upper-right corner and paste the base HTTPS URL; tap **Connect**.
-
-Object detection works entirely on the phone. Distance estimation requires
-Colab to remain running. The tunnel URL changes when the Colab runtime restarts.
-
-## Technical detail
-
-- YOLO runs on **YUV420 camera-stream frames**, without `takePicture()`.
-- About once every 1.8 seconds (when a Colab request is not in flight), the
-  same camera frame is converted on a worker isolate into a 640px-or-smaller
-  upright JPEG. The sampled JPEG + normalized boxes are uploaded via
-  multipart `POST /estimate-depth` (`file`, `detections`).
-- The Colab notebook returns `calibrated_distance_m`. The app associates a
-  distance with a **matching class and overlapping box**, not just a name.
-  Readings are hidden when too old, or when a matching object disappears.
-- Long-press **Volume Up** to hear object names/directions; when a recent
-  Colab distance exists, speech includes it. Short Volume Up keeps the
-  supplied placeholder for room-number reading.
-- Bounding boxes are **yellow** for obstacle classes, **teal** for info
-  classes. The ZIP's 80-label COCO model has no dedicated `stairs` class.
-- Uploading the camera image over a temporary unauthenticated Cloudflare
-  tunnel is suitable for consented prototypes only.
-
-## Build
-
-From your project root:
-
-```powershell
-git pull --ff-only origin main
-flutter clean
-flutter pub get
-flutter analyze
-flutter test
-flutter run
-```
-
-The memory setting in `android/gradle.properties` remains 4 GB **maximum
-Gradle build heap on the computer**, not Android-phone RAM.
-
-The local YOLO runtime and camera stream need testing on the target Samsung
-phone. Depth values are experimental; they must not be used for safe
-navigation or obstacle avoidance without independent validation.
+Run flutter pub get, flutter analyze, flutter test and flutter run --release on Android.
+The Android package ID and minSdk 28 are retained. The ML Kit dependency and ProGuard rules
+support room-number OCR. Physical-device checks are required for recognition, camera,
+distance estimates and key handling. Do not rely on this prototype for safe navigation.
