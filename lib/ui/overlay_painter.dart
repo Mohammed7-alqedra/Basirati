@@ -20,6 +20,9 @@ class OverlayPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     final now = DateTime.now();
+    final boxPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
     for (final d in detections) {
       final rect = Rect.fromLTRB(
         d.left.clamp(0.0, 1.0) * size.width,
@@ -30,7 +33,7 @@ class OverlayPainter extends CustomPainter {
       if (rect.isEmpty) {
         continue;
       }
-      final estimate = estimateForObject(d, estimates, now);
+      final estimate = showDistance ? estimateForObject(d, estimates, now) : null;
       final direction = estimate?.direction ?? d.direction;
       // Use only the agreed distance bands, regardless of direction.
       final classification = estimate == null
@@ -44,11 +47,8 @@ class OverlayPainter extends CustomPainter {
         'Far' => const Color(0xFF4ADE80),
         _ => const Color(0xFFB0BEC5),
       };
-      canvas.drawRect(rect, Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3);
-      final distance = estimate == null
+      canvas.drawRect(rect, boxPaint..color = color);
+      final distance = !showDistance ? '' : estimate == null
           ? classification
           : '$classification - ${estimate.meters.toStringAsFixed(2)} m';
       final label = '${d.label} - $direction';

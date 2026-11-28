@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'detection/yolo_detector.dart';
+import 'detection/frame_input_cache.dart';
 import 'detection/campus_detector.dart';
 import 'detection/stairs_alert.dart';
 import 'ocr/room_reader.dart';
@@ -49,6 +50,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   static const _preferenceKey = 'update10_colab_depth_url';
 
   final _detector = YoloDetector();
+  final _frameInputs = FrameInputCache();
   // Models and feature settings from basirati_full_currency.zip.
   final _campus = CampusDetector(
     modelPath: 'assets/campus9_float32.tflite',
@@ -179,11 +181,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
     final start = DateTime.now();
     try {
       final rotation = camera.description.sensorOrientation;
-      final results = _detector.detect(image, rotation);
+      _frameInputs.beginFrame();
+      final results = _detector.detect(image, rotation, frameCache: _frameInputs);
       final freshCampus = _checkCampus(image, rotation);
       _checkRoomFrame(image, rotation);
       _checkMoney(image, rotation);
-      final distanceDetections = [...results, ...freshCampus];
       final durationMs = DateTime.now().difference(start).inMilliseconds;
       if (!mounted) return;
       setState(() {
@@ -194,7 +196,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
       final url = _colabUrl;
       final now = DateTime.now();
-      if (url != null && distanceDetections.isNotEmpty && !_uploading &&
+      if (url != null && (results.isNotEmpty || freshCampus.isNotEmpty) && !_uploading &&
           now.difference(_lastUpload) >= const Duration(milliseconds: 1800)) {
         _uploading = true;
         _lastUpload = now;
@@ -204,7 +206,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
         unawaited(_requestDistances(
           image,
           camera.description.sensorOrientation,
-          List<Detection>.unmodifiable(distanceDetections),
+          List<Detection>.unmodifiable([...results, ...freshCampus]),
           url,
           session,
           now,
@@ -304,7 +306,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   List<Detection> _checkCampus(CameraImage image, int rotation) {
     if (!_campusReady || _frameCount++ % 3 != 0) return [];
     try {
-      final all = _campus.detect(image, rotation);
+      final all = _campus.detect(image, rotation, frameCache: _frameInputs);
       _stairsResults = all.where((d) => d.label == 'stairs').toList();
       _campusResults = all.where((d) => d.label != 'stairs').toList();
       final message = _stairsAlert.update(_stairsResults, DateTime.now());
@@ -333,7 +335,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     if (stairsMessage == null && last != null && now.difference(last) < const Duration(seconds: 1)) return null;
     _lastHandrailCheck = now;
     try {
-      final rails = _helper.detect(image, rotation);
+      final rails = _helper.detect(image, rotation, frameCache: _frameInputs);
       _handrailResults = rails;
       if (rails.isEmpty) return stairsMessage;
       _handrailSaid = true;
@@ -364,7 +366,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     if (_moneyFramesLeft <= 0) return;
     _moneyFramesLeft--;
     try {
-      final items = _oneBoxPerItem(_money.detect(image, rotation));
+      final items = _oneBoxPerItem(_money.detect(image, rotation, frameCache: _frameInputs));
       _moneyResults = items;
       final labels = items.map((d) => d.label).toList()..sort();
       _moneyVotes.add(labels.isEmpty ? null : labels.join('|'));
