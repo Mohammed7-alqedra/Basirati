@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../detection/yolo_detector.dart';
 import '../depth/colab_depth_client.dart';
 
-/// Show proximity and danger tier for fresh, matched Colab estimates.
+/// Show Near, Medium and Far using the agreed distance bands.
 class OverlayPainter extends CustomPainter {
   OverlayPainter(this.detections, this.estimates);
 
@@ -31,33 +31,22 @@ class OverlayPainter extends CustomPainter {
       }
       final estimate = estimateForObject(d, estimates, now);
       final direction = estimate?.direction ?? d.direction;
-      // Prefer the server's tier; use the same thresholds for older responses.
-      final tier = estimate == null
-          ? null
-          : switch (estimate.dangerTier?.trim().toLowerCase()) {
-              'critical' => 'critical',
-              'warning' => 'warning',
-              'info' => 'info',
-              _ => estimate.meters <= (direction == 'ahead' ? 1.5 : 1.2)
-                  ? 'critical'
-                  : estimate.meters <= 2.5 ? 'warning' : 'info',
-            };
-      final color = switch (tier) {
-        'critical' => const Color(0xFFFF5252),
-        'warning' => const Color(0xFFFFD54F),
-        'info' => const Color(0xFF4ADE80),
+      // Use only the agreed distance bands, regardless of direction.
+      final classification = estimate == null
+          ? 'Measuring…'
+          : estimate.meters < 1.5
+              ? 'Near'
+              : estimate.meters <= 2.5 ? 'Medium' : 'Far';
+      final color = switch (classification) {
+        'Near' => const Color(0xFFFF5252),
+        'Medium' => const Color(0xFFFFD54F),
+        'Far' => const Color(0xFF4ADE80),
         _ => const Color(0xFFB0BEC5),
       };
       canvas.drawRect(rect, Paint()
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3);
-      final classification = switch (tier) {
-        'critical' => 'Near (Critical)',
-        'warning' => 'Near (Warning)',
-        'info' => 'Far',
-        _ => 'Measuring…',
-      };
       final distance = estimate == null
           ? classification
           : '$classification - ${estimate.meters.toStringAsFixed(2)} m';
