@@ -37,21 +37,28 @@ class OverlayPainter extends CustomPainter {
       if (rect.isEmpty) {
         continue;
       }
-      canvas.drawRect(rect, d.isObstacle ? _obstaclePaint : _infoPaint);
-
       final estimate = estimateForObject(d, estimates, now);
+      final color = estimate == null
+          ? (d.isObstacle ? _obstaclePaint.color : _infoPaint.color)
+          : (estimate.isNear ? const Color(0xFFFF5252) : const Color(0xFF4ADE80));
+      canvas.drawRect(rect, Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3);
       final distance = estimate == null
-          ? 'measuring…'
-          : '${estimate.meters.toStringAsFixed(2)} m';
-      final label = '${d.label} ${(d.score * 100).round()}% · '
-          '${d.direction} · $distance';
+          ? 'Measuring…'
+          : '${estimate.isNear ? 'Near' : 'Far'} - ${estimate.meters.toStringAsFixed(2)} m';
+      final label = '${d.label} - ${estimate?.direction ?? d.direction}';
       final text = TextPainter(
         text: TextSpan(
-          text: label,
           style: const TextStyle(color: Colors.white, fontSize: 13),
+          children: [
+            TextSpan(text: '$label\n'),
+            TextSpan(text: distance, style: TextStyle(color: color)),
+          ],
         ),
         textDirection: TextDirection.ltr,
-        maxLines: 1,
+        maxLines: 2,
         ellipsis: '…',
       )..layout(maxWidth: math.max(50.0, size.width - 18));
       final x = rect.left.clamp(0.0, math.max(0.0, size.width - text.width - 10)).toDouble();
