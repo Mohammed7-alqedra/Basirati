@@ -38,16 +38,17 @@ class OverlayPainter extends CustomPainter {
         continue;
       }
       final estimate = estimateForObject(d, estimates, now);
+      if (estimate != null && !estimate.isNear) continue;
       final color = estimate == null
           ? (d.isObstacle ? _obstaclePaint.color : _infoPaint.color)
-          : (estimate.isNear ? const Color(0xFFFF5252) : const Color(0xFF4ADE80));
+          : const Color(0xFFFF5252);
       canvas.drawRect(rect, Paint()
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3);
       final distance = estimate == null
           ? 'Measuring…'
-          : '${estimate.isNear ? 'Near' : 'Far'} - ${estimate.meters.toStringAsFixed(2)} m';
+          : 'Near - ${estimate.meters.toStringAsFixed(2)} m';
       final label = '${d.label} - ${estimate?.direction ?? d.direction}';
       final text = TextPainter(
         text: TextSpan(
