@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../detection/yolo_detector.dart';
 
-/// A distance returned by Update 10 Colab for an object found by local YOLO.
+/// A distance returned by Colab for an object found by local YOLO.
 class DepthEstimate {
   const DepthEstimate({
     required this.label,
@@ -15,12 +15,22 @@ class DepthEstimate {
     required this.bottom,
     required this.meters,
     required this.measuredAt,
+    this.dangerTier,
+    this.direction,
   });
 
   final String label;
   final double left, top, right, bottom;
   final double meters;
   final DateTime measuredAt;
+  final String? dangerTier;
+  final String? direction;
+
+  bool get isNear => switch (dangerTier) {
+        'critical' || 'warning' => true,
+        'info' => false,
+        _ => meters <= 2.5,
+      };
 }
 
 /// Pure geometry association: a distance belongs only to an overlapping box
@@ -81,7 +91,7 @@ class ColabDepthClient {
     final data = jsonDecode(response.body);
     if (data is! Map || data['depth_model'] == null ||
         data['yolo_in_colab'] != false) {
-      throw StateError('Not an Update 10 depth-only Colab server.');
+      throw StateError('Not a compatible depth-only Colab server.');
     }
   }
 
@@ -138,7 +148,7 @@ List<DepthEstimate> parseDepthEstimates(Object? values, DateTime measuredAt) {
     final fields = [
       item['left'], item['top'], item['right'], item['bottom'],
     ];
-    final distance = item['calibrated_distance_m'];
+    final distance = item['smoothed_distance_m'] ?? item['calibrated_distance_m'];
     if (item['label'] is! String || distance is! num ||
         !distance.isFinite || distance < 0 ||
         fields.any((value) => value is! num)) {
@@ -161,6 +171,13 @@ List<DepthEstimate> parseDepthEstimates(Object? values, DateTime measuredAt) {
       bottom: y2,
       meters: distance.toDouble(),
       measuredAt: measuredAt,
+      dangerTier: item['danger_tier'] is String ? item['danger_tier'] as String : null,
+      direction: switch (item['direction']) {
+        'center' => 'ahead',
+        'left' => 'left',
+        'right' => 'right',
+        _ => null,
+      },
     ));
   }
   return estimates;
