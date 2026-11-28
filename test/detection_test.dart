@@ -50,6 +50,28 @@ void main() {
     );
   });
 
+  test('Update 11 uses smoothed distance and proximity tier', () {
+    final now = DateTime(2026, 11, 28);
+    final values = parseDepthEstimates([
+      {
+        'label': 'chair', 'left': 0.1, 'top': 0.2,
+        'right': 0.4, 'bottom': 0.7,
+        'calibrated_distance_m': 2.8, 'smoothed_distance_m': 2.5,
+        'danger_tier': 'warning', 'direction': 'center',
+      },
+      {
+        'label': 'chair', 'left': 0.65, 'top': 0.2,
+        'right': 0.95, 'bottom': 0.7,
+        'calibrated_distance_m': 3.2, 'smoothed_distance_m': 3.1,
+        'danger_tier': 'info', 'direction': 'right',
+      },
+    ], now);
+    expect(values[0].meters, 2.5);
+    expect(values[0].isNear, isTrue);
+    expect(values[0].direction, 'ahead');
+    expect(values[1].isNear, isFalse);
+  });
+
   testWidgets('Uploaded overlay painter works with phone detections',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
