@@ -5,21 +5,13 @@ import 'package:flutter/material.dart';
 import '../detection/yolo_detector.dart';
 import '../depth/colab_depth_client.dart';
 
-/// The ZIP's yellow/teal YOLO boxes; add Colab distances when fresh and matched.
+/// Show proximity and danger tier for fresh, matched Colab estimates.
 class OverlayPainter extends CustomPainter {
   OverlayPainter(this.detections, this.estimates);
 
   final List<Detection> detections;
   final List<DepthEstimate> estimates;
 
-  static final _obstaclePaint = Paint()
-    ..color = const Color(0xFFFFB547)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 3;
-  static final _infoPaint = Paint()
-    ..color = const Color(0xFF4FD1C5)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 3;
   static final _labelBackground = Paint()..color = const Color(0xCC0F1B3D);
 
   @override
@@ -38,18 +30,38 @@ class OverlayPainter extends CustomPainter {
         continue;
       }
       final estimate = estimateForObject(d, estimates, now);
-      if (estimate != null && !estimate.isNear) continue;
-      final color = estimate == null
-          ? (d.isObstacle ? _obstaclePaint.color : _infoPaint.color)
-          : const Color(0xFFFF5252);
+      final direction = estimate?.direction ?? d.direction;
+      // Prefer the server's tier; use the same thresholds for older responses.
+      final tier = estimate == null
+          ? null
+          : switch (estimate.dangerTier?.trim().toLowerCase()) {
+              'critical' => 'critical',
+              'warning' => 'warning',
+              'info' => 'info',
+              _ => estimate.meters <= (direction == 'ahead' ? 1.5 : 1.2)
+                  ? 'critical'
+                  : estimate.meters <= 2.5 ? 'warning' : 'info',
+            };
+      final color = switch (tier) {
+        'critical' => const Color(0xFFFF5252),
+        'warning' => const Color(0xFFFFD54F),
+        'info' => const Color(0xFF4ADE80),
+        _ => const Color(0xFFB0BEC5),
+      };
       canvas.drawRect(rect, Paint()
         ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = 3);
+      final classification = switch (tier) {
+        'critical' => 'Near (Critical)',
+        'warning' => 'Near (Warning)',
+        'info' => 'Far',
+        _ => 'Measuring…',
+      };
       final distance = estimate == null
-          ? 'Measuring…'
-          : 'Near - ${estimate.meters.toStringAsFixed(2)} m';
-      final label = '${d.label} - ${estimate?.direction ?? d.direction}';
+          ? classification
+          : '$classification - ${estimate.meters.toStringAsFixed(2)} m';
+      final label = '${d.label} - $direction';
       final text = TextPainter(
         text: TextSpan(
           style: const TextStyle(color: Colors.white, fontSize: 13),
