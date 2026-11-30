@@ -96,6 +96,24 @@ void main() {
     expect(values[1].dangerTier, isNull);
   });
 
+  test('PDF navigation display follows Colab danger tier', () {
+    final now = DateTime(2026, 11, 30);
+    DepthEstimate estimate(String? tier, double meters, String? proximity) =>
+        DepthEstimate(
+          label: 'car', left: 0.1, top: 0.2, right: 0.4, bottom: 0.7,
+          meters: meters, measuredAt: now, dangerTier: tier,
+          proximityLevel: proximity,
+        );
+    expect(OverlayPainter.navigationLabel(estimate('critical', 3.8, 'medium')),
+        'Near - 3.80 m');
+    expect(OverlayPainter.navigationLabel(estimate('warning', 1.9, 'medium')),
+        'Near - 1.90 m');
+    expect(OverlayPainter.navigationLabel(estimate('info', 7.0, 'far')), isNull);
+    expect(OverlayPainter.navigationLabel(estimate('unknown', 2.0, null)),
+        'Measuring…');
+    expect(OverlayPainter.navigationLabel(null), 'Measuring…');
+  });
+
   testWidgets('Uploaded overlay painter works with phone detections',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
