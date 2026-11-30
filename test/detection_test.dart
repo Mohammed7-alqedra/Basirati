@@ -105,9 +105,9 @@ void main() {
           proximityLevel: proximity,
         );
     expect(OverlayPainter.navigationLabel(estimate('critical', 3.8, 'medium')),
-        'Near - 3.80 m');
+        'Near - 3.80 m - CRITICAL');
     expect(OverlayPainter.navigationLabel(estimate('warning', 1.9, 'medium')),
-        'Near - 1.90 m');
+        'Near - 1.90 m - WARNING');
     expect(OverlayPainter.navigationLabel(estimate('info', 7.0, 'far')), isNull);
     expect(OverlayPainter.navigationLabel(estimate('unknown', 2.0, null)),
         'Measuring…');

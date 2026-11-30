@@ -22,7 +22,9 @@ class OverlayPainter extends CustomPainter {
     switch (estimate?.dangerTier) {
       case 'critical':
       case 'warning':
-        return 'Near - ${estimate!.meters.toStringAsFixed(2)} m';
+        final reading = estimate!;
+        final status = reading.dangerTier!.toUpperCase();
+        return 'Near - ${reading.meters.toStringAsFixed(2)} m - $status';
       case 'info':
         return null;
       default:
@@ -59,18 +61,29 @@ class OverlayPainter extends CustomPainter {
               : const Color(0xFFB0BEC5);
       canvas.drawRect(rect, boxPaint..color = color);
       final label = '${d.label} - $direction';
+      // Fit the complete status on the second line instead of truncating it.
+      final maxLabelWidth = math.max(1.0, size.width - 18);
+      final distanceProbe = TextPainter(
+        text: TextSpan(text: distance, style: const TextStyle(fontSize: 13)),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final distanceFontSize = distanceProbe.width > maxLabelWidth
+          ? 13.0 * maxLabelWidth / distanceProbe.width
+          : 13.0;
+      distanceProbe.dispose();
       final text = TextPainter(
         text: TextSpan(
           style: const TextStyle(color: Colors.white, fontSize: 13),
           children: [
             TextSpan(text: showDistance ? '$label\n' : label),
-            if (showDistance) TextSpan(text: distance, style: TextStyle(color: color)),
+            if (showDistance) TextSpan(text: distance, style: TextStyle(color: color, fontSize: distanceFontSize)),
           ],
         ),
         textDirection: TextDirection.ltr,
         maxLines: showDistance ? 2 : 1,
         ellipsis: '…',
-      )..layout(maxWidth: math.max(50.0, size.width - 18));
+      )..layout(maxWidth: maxLabelWidth);
       final x = rect.left.clamp(0.0, math.max(0.0, size.width - text.width - 10)).toDouble();
       final top = (rect.top - text.height - 6)
           .clamp(0.0, math.max(0.0, size.height - text.height - 6))
