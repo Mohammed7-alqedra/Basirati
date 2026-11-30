@@ -72,6 +72,30 @@ void main() {
     expect(values[1].isNear, isFalse);
   });
 
+  test('Update 12 preserves independent proximity and danger fields', () {
+    final now = DateTime(2026, 11, 30);
+    final values = parseDepthEstimates([
+      {
+        'label': 'car', 'left': 0.1, 'top': 0.2,
+        'right': 0.4, 'bottom': 0.7,
+        'calibrated_distance_m': 4.1, 'smoothed_distance_m': 3.8,
+        'proximity_level': 'medium', 'danger_tier': 'critical',
+        'direction': 'center',
+      },
+      {
+        'label': 'chair', 'left': 0.1, 'top': 0.2,
+        'right': 0.4, 'bottom': 0.7,
+        'calibrated_distance_m': 2.8,
+      },
+    ], now);
+    expect(values[0].meters, 3.8);
+    expect(values[0].proximityLevel, 'medium');
+    expect(values[0].dangerTier, 'critical');
+    expect(values[0].direction, 'ahead');
+    expect(values[1].proximityLevel, isNull);
+    expect(values[1].dangerTier, isNull);
+  });
+
   testWidgets('Uploaded overlay painter works with phone detections',
       (tester) async {
     await tester.pumpWidget(MaterialApp(

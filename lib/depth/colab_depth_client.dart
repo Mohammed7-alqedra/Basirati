@@ -15,6 +15,7 @@ class DepthEstimate {
     required this.bottom,
     required this.meters,
     required this.measuredAt,
+    this.proximityLevel,
     this.dangerTier,
     this.direction,
   });
@@ -23,6 +24,7 @@ class DepthEstimate {
   final double left, top, right, bottom;
   final double meters;
   final DateTime measuredAt;
+  final String? proximityLevel;
   final String? dangerTier;
   final String? direction;
 
@@ -171,7 +173,20 @@ List<DepthEstimate> parseDepthEstimates(Object? values, DateTime measuredAt) {
       bottom: y2,
       meters: distance.toDouble(),
       measuredAt: measuredAt,
-      dangerTier: item['danger_tier'] is String ? item['danger_tier'] as String : null,
+      proximityLevel: switch (item['proximity_level']) {
+        'near' => 'near',
+        'medium' => 'medium',
+        'far' => 'far',
+        'unknown' => 'unknown',
+        _ => null,
+      },
+      dangerTier: switch (item['danger_tier']) {
+        'critical' => 'critical',
+        'warning' => 'warning',
+        'info' => 'info',
+        'unknown' => 'unknown',
+        _ => null,
+      },
       direction: switch (item['direction']) {
         'center' => 'ahead',
         'left' => 'left',

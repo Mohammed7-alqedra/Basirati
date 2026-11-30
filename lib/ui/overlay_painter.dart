@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../detection/yolo_detector.dart';
 import '../depth/colab_depth_client.dart';
 
-/// Show Near, Medium and Far using the agreed distance bands.
+/// Display proximity and danger independently, as reported by Colab.
 class OverlayPainter extends CustomPainter {
   OverlayPainter(this.detections, this.estimates, {this.showDistance = true});
   final bool showDistance;
@@ -35,16 +35,22 @@ class OverlayPainter extends CustomPainter {
       }
       final estimate = showDistance ? estimateForObject(d, estimates, now) : null;
       final direction = estimate?.direction ?? d.direction;
-      // Use only the agreed distance bands, regardless of direction.
-      final classification = estimate == null
-          ? 'Measuring…'
-          : estimate.meters < 1.5
-              ? 'Near'
-              : estimate.meters <= 2.5 ? 'Medium' : 'Far';
-      final color = !showDistance ? const Color(0xFF4ADE80) : switch (classification) {
-        'Near' => const Color(0xFFFF5252),
-        'Medium' => const Color(0xFFFFD54F),
-        'Far' => const Color(0xFF4ADE80),
+      final classification = switch (estimate?.proximityLevel) {
+        'near' => 'Near',
+        'medium' => 'Medium',
+        'far' => 'Far',
+        _ => estimate == null ? 'Measuring…' : 'Unknown proximity',
+      };
+      final danger = switch (estimate?.dangerTier) {
+        'critical' => 'CRITICAL',
+        'warning' => 'WARNING',
+        'info' => 'INFO',
+        _ => 'UNKNOWN',
+      };
+      final color = !showDistance ? const Color(0xFF4ADE80) : switch (danger) {
+        'CRITICAL' => const Color(0xFFFF5252),
+        'WARNING' => const Color(0xFFFFD54F),
+        'INFO' => const Color(0xFF4ADE80),
         _ => const Color(0xFFB0BEC5),
       };
       canvas.drawRect(rect, boxPaint..color = color);
@@ -58,10 +64,12 @@ class OverlayPainter extends CustomPainter {
           children: [
             TextSpan(text: showDistance ? '$label\n' : label),
             if (showDistance) TextSpan(text: distance, style: TextStyle(color: color)),
+            if (showDistance && estimate != null)
+              TextSpan(text: '\n$danger', style: TextStyle(color: color, fontWeight: FontWeight.bold)),
           ],
         ),
         textDirection: TextDirection.ltr,
-        maxLines: 2,
+        maxLines: showDistance ? 3 : 1,
         ellipsis: '…',
       )..layout(maxWidth: math.max(50.0, size.width - 18));
       final x = rect.left.clamp(0.0, math.max(0.0, size.width - text.width - 10)).toDouble();
