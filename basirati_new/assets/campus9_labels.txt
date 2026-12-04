@@ -1,0 +1,9 @@
+stairs
+trash bin
+door
+fire extinguisher
+bookshelf
+wet floor sign
+elevator
+traffic cone
+bollard
