@@ -1,5 +1,5 @@
 name: baseerte_ai
-description: "Basirati full currency, campus, helper, room OCR and Colab depth"
+description: "Basirati detection, stairs direction, currency, room OCR and Colab depth"
 publish_to: 'none'
 version: 1.2.0+3
 
@@ -34,3 +34,5 @@ flutter:
     - assets/helper_labels.txt
     - assets/currency_float32.tflite
     - assets/currency_labels.txt
+    - assets/stairsdir_float32.tflite
+    - assets/stairsdir_labels.txt

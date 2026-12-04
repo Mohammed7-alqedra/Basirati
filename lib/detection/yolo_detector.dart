@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:camera/camera.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:tflite_flutter/tflite_flutter.dart';
-import 'frame_input_cache.dart';
 
 /// One detected object. The box is normalized (0..1) in the upright
 /// (portrait) camera image.
@@ -33,12 +32,8 @@ class Detection {
 
   /// Simple three-zone direction from the box center.
   String get direction {
-    if (centerX < 1 / 3) {
-      return 'left';
-    }
-    if (centerX > 2 / 3) {
-      return 'right';
-    }
+    if (centerX < 1 / 3) return 'left';
+    if (centerX > 2 / 3) return 'right';
     return 'ahead';
   }
 }
@@ -71,6 +66,7 @@ class YoloDetector {
   late int _numChannels;
   late int _numBoxes;
   late List<int> _classesToCheck;
+  late Float32List _input;
   late Float32List _output;
 
   YoloDetector({this.confThreshold = 0.4, this.iouThreshold = 0.45});
@@ -100,20 +96,86 @@ class YoloDetector {
         .where((c) => c < _numChannels - 4)
         .toList();
 
+    _input = Float32List(_inputSize * _inputSize * 3);
     _output = Float32List(_numChannels * _numBoxes);
   }
 
   /// Detects objects in one camera frame.
   /// [rotation] is the camera sensor orientation (usually 90 on Android phones).
-  List<Detection> detect(CameraImage image, int rotation, {FrameInputCache? frameCache}) {
-    final input = (frameCache ?? FrameInputCache()).inputFor(image, rotation, _inputSize, _inputChannelsFirst);
-    _interpreter.run(input.buffer, _output.buffer);
+  List<Detection> detect(CameraImage image, int rotation) {
+    _fillInput(image, rotation);
+    _interpreter.run(_input.buffer, _output.buffer);
     return _nonMaxSuppression(_readCandidates());
   }
 
   // ---------- 1. Camera frame (YUV) -> model input ----------
   // Only the 320 x 320 pixels the model needs are converted, which keeps it fast.
-  // ---------- Model output -> candidate boxes ----------
+  void _fillInput(CameraImage img, int rotation) {
+    final w = img.width, h = img.height;
+    final yPlane = img.planes[0], uPlane = img.planes[1], vPlane = img.planes[2];
+    final yRow = yPlane.bytesPerRow;
+    final uRow = uPlane.bytesPerRow, vRow = vPlane.bytesPerRow;
+    final uPix = uPlane.bytesPerPixel ?? 1, vPix = vPlane.bytesPerPixel ?? 1;
+    final yBytes = yPlane.bytes, uBytes = uPlane.bytes, vBytes = vPlane.bytes;
+
+    final rotated = rotation == 90 || rotation == 270;
+    final uprightW = rotated ? h : w;
+    final uprightH = rotated ? w : h;
+    final s = _inputSize;
+    final area = s * s;
+
+    for (int j = 0; j < s; j++) {
+      final uy = (j * uprightH) ~/ s;
+      for (int i = 0; i < s; i++) {
+        final ux = (i * uprightW) ~/ s;
+
+        // Map the upright pixel back to the sensor image.
+        int sx, sy;
+        switch (rotation) {
+          case 90:
+            sx = uy;
+            sy = h - 1 - ux;
+            break;
+          case 180:
+            sx = w - 1 - ux;
+            sy = h - 1 - uy;
+            break;
+          case 270:
+            sx = w - 1 - uy;
+            sy = ux;
+            break;
+          default:
+            sx = ux;
+            sy = uy;
+        }
+
+        final y = yBytes[sy * yRow + sx];
+        final u = uBytes[(sy >> 1) * uRow + (sx >> 1) * uPix] - 128;
+        final v = vBytes[(sy >> 1) * vRow + (sx >> 1) * vPix] - 128;
+
+        final r = _clamp(y + 1.402 * v) / 255.0;
+        final g = _clamp(y - 0.344136 * u - 0.714136 * v) / 255.0;
+        final b = _clamp(y + 1.772 * u) / 255.0;
+
+        final idx = j * s + i;
+        if (_inputChannelsFirst) {
+          // Planar: all red, then all green, then all blue.
+          _input[idx] = r;
+          _input[area + idx] = g;
+          _input[2 * area + idx] = b;
+        } else {
+          final k = idx * 3;
+          _input[k] = r;
+          _input[k + 1] = g;
+          _input[k + 2] = b;
+        }
+      }
+    }
+  }
+
+  static double _clamp(double x) => x < 0 ? 0 : (x > 255 ? 255 : x);
+
+  // ---------- 2. Model output -> candidate boxes ----------
   double _value(int channel, int box) => _outputChannelsFirst
       ? _output[channel * _numBoxes + box]
       : _output[box * _numChannels + channel];
@@ -130,9 +192,7 @@ class YoloDetector {
           bestClass = c;
         }
       }
-      if (bestClass < 0) {
-        continue;
-      }
+      if (bestClass < 0) continue;
 
       double cx = _value(0, i), cy = _value(1, i);
       double bw = _value(2, i), bh = _value(3, i);
