@@ -13,8 +13,18 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
       - run: flutter --version
       - run: flutter pub get
+      - name: Set minimum iOS deployment target
+        run: |
+          sed -i '' -E 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.5;/g' ios/Runner.xcodeproj/project.pbxproj
+          if [ -f ios/Podfile ]; then
+            sed -i '' -E '/^[[:space:]]*#?[[:space:]]*platform :ios,/d' ios/Podfile
+            sed -i '' "1i\\
+          platform :ios, '15.5'
+          " ios/Podfile
+          fi
       - run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
         run: |
