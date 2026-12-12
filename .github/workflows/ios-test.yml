@@ -1,0 +1,27 @@
+name: iPhone test IPA
+on:
+  push:
+    branches: [ios-personal-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter --version
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry Basirati-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Basirati-iPhone-test
+          path: Basirati-unsigned.ipa
