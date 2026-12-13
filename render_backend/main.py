@@ -515,11 +515,12 @@ async def estimate_depth_endpoint(
         elapsed = time.perf_counter() - start
         return analyzed, spoken_alerts, top_alert, visibility, elapsed
 
+
     try:
         analyzed, spoken_alerts, top_alert, visibility, elapsed = await run_in_threadpool(_process)
-     except ValueError as exc:
-         print(f"[DEPTH ERROR] {exc}", flush=True)
-         raise HTTPException(status_code=400, detail=str(exc))
+    except ValueError as exc:
+        print(f"[DEPTH ERROR] {exc}", flush=True)
+        raise HTTPException(status_code=400, detail=str(exc))
 
     total_frames_processed += 1
     total_processing_time += elapsed
