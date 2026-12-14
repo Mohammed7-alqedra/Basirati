@@ -13,7 +13,7 @@ model = DepthAnythingV2(encoder="vits", features=64, out_channels=[48,96,192,384
 model.load_state_dict(torch.load("/tmp/model.pth", map_location="cpu", weights_only=True), strict=True)
 model.eval()
 torch.manual_seed(42)
-x = torch.randn(1,3,350,266)
+x = torch.randn(1,3,462,266)
 with torch.no_grad():
     expected = model(x).numpy()
     torch.onnx.export(model, x, "/model.onnx", input_names=["image"], output_names=["depth"], opset_version=17, do_constant_folding=True, dynamo=False)

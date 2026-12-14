@@ -3,8 +3,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-# Same lower-bound preprocessing as the upstream metric model, for 4:3 portrait.
-H, W = 350, 266
+# Same lower-bound preprocessing as the upstream metric model, for 9:16 portrait.
+H, W = 462, 266
 cv2.setNumThreads(1)
 options = ort.SessionOptions()
 options.intra_op_num_threads = 1
@@ -30,11 +30,13 @@ def generate_depth_map(image_bgr):
         raise ValueError("Image is empty.")
     h,w = image_bgr.shape[:2]
     scale = max(256/h, 256/w)
+
     def rounded(v):
         r = int(np.round(v/14)*14)
         return int(np.ceil(v/14)*14) if r < 256 else r
     if (rounded(h*scale),rounded(w*scale)) != (H,W):
-        raise ValueError(f"Pilot supports 4:3 portrait frames only; received {w}x{h}. No distance returned.")
+        raise ValueError(f"Pilot supports 9:16 portrait frames only; received {w}x{h}. No distance returned.")
+
     rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)/255.0
     rgb = cv2.resize(rgb,(W,H),interpolation=cv2.INTER_CUBIC)
     rgb = (rgb - [0.485,0.456,0.406])/[0.229,0.224,0.225]
