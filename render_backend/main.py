@@ -1,5 +1,6 @@
 from inference import generate_depth_map
 import numpy as np
+
 INPUT_SIZE = 256
 INSET_RATIO = 0.20
 
@@ -35,7 +36,7 @@ def calculate_median_depth(depth_map, bbox, inset_ratio=INSET_RATIO):
 
 print("Median depth function ready")
 
-SCALE_FACTOR = 0.5328  # Recalibrated (0.444 * 2.10 / 1.75) so 1.75m reading maps to 2.10m real distance
+SCALE_FACTOR = 0.5087  # Recalibrated (0.5328 * 23.78 / 24.9087) from 8 measured objects (least-squares) so readings best match real distances
 OFFSET = 0.0
 
 def calibrate_distance(raw_depth, scale=SCALE_FACTOR, offset=OFFSET):
@@ -153,7 +154,6 @@ def estimate_distances_for_boxes(image_bgr, incoming_detections):
 
 print("Depth-only bounding box distance estimator is ready!")
 
-
 import cv2
 import numpy as np
 
@@ -192,7 +192,6 @@ def check_camera_visibility(frame, dark_thresh=35.0, blur_laplacian_thresh=15.0,
         "laplacian_var": round(laplacian_var, 2),
         "warning_message": warning_message,
     }
-
 
 import time
 from collections import deque
@@ -412,7 +411,6 @@ class ObjectTracker:
 scene_tracker = ObjectTracker(ema_alpha=0.45, cooldown_sec=5.0)
 print("Navigation intelligence (EMA smoothing, spatial direction, proximity & car thresholds, 2/3-frame confirmation, 5s cooldown, vibration flag, spoken alerts) is ready!")
 
-
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.concurrency import run_in_threadpool
@@ -515,11 +513,9 @@ async def estimate_depth_endpoint(
         elapsed = time.perf_counter() - start
         return analyzed, spoken_alerts, top_alert, visibility, elapsed
 
-
     try:
         analyzed, spoken_alerts, top_alert, visibility, elapsed = await run_in_threadpool(_process)
     except ValueError as exc:
-        print(f"[DEPTH ERROR] {exc}", flush=True)
         raise HTTPException(status_code=400, detail=str(exc))
 
     total_frames_processed += 1
