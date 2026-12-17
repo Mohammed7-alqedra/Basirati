@@ -86,14 +86,14 @@ class ColabDepthClient {
   Future<void> checkHealth(String baseUrl) async {
     final response = await _http
         .get(Uri.parse('$baseUrl/health'))
-        .timeout(const Duration(seconds: 12));
+        .timeout(const Duration(seconds: 90));
     if (response.statusCode != 200) {
       throw StateError('Depth server returned HTTP ${response.statusCode}');
     }
     final data = jsonDecode(response.body);
     if (data is! Map || data['depth_model'] == null ||
         data['yolo_in_colab'] != false) {
-      throw StateError('Not a compatible depth-only Colab server.');
+      throw StateError('Not a compatible depth-only Render server.');
     }
   }
 
@@ -132,7 +132,7 @@ class ColabDepthClient {
     }
     final payload = jsonDecode(response.body);
     if (payload is! Map || payload['detections'] is! List) {
-      throw const FormatException('Invalid distance response from Colab');
+      throw const FormatException('Invalid distance response from Render');
     }
     return parseDepthEstimates(payload['detections'], DateTime.now());
   }

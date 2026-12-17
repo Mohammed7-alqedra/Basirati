@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'depth/colab_depth_client.dart';
 import 'depth/frame_encoder.dart';
 
@@ -50,7 +49,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // Volume keys come from android/.../MainActivity.kt through this channel.
   static const _keys = MethodChannel('basirati/keys');
 
-  static const _preferenceKey = 'update10_colab_depth_url';
+  static const _renderUrl = 'https://basirati-depth-test.onrender.com';
+  Timer? _connectionRetry;
+  bool _connecting = false;
   final _http = http.Client();
   late final ColabDepthClient _depthClient = ColabDepthClient(_http);
   List<DepthEstimate> _distances = const [];
@@ -164,19 +165,33 @@ class _DetectionScreenState extends State<DetectionScreen> {
     WakelockPlus.enable(); // keep the screen on, or the camera stops
     _keys.setMethodCallHandler(_onKey);
     _start();
-    unawaited(_restoreColabUrl());
+    unawaited(_connectRender());
   }
 
-  Future<void> _restoreColabUrl() async {
+  Future<void> _connectRender() async {
+    if (!mounted || _connecting || _colabUrl != null) return;
+    _connectionRetry?.cancel();
+    setState(() {
+      _connecting = true;
+      _colabWarning = 'Connecting to Render…';
+    });
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getString(_preferenceKey);
-      if (saved == null || saved.isEmpty || !mounted) return;
-      await _applyColabUrl(saved, save: false);
-    } catch (error) {
-      if (mounted) {
-        setState(() => _colabWarning = 'Colab URL not restored: $error');
-      }
+      await _depthClient.checkHealth(_renderUrl);
+      if (!mounted) return;
+      ++_session;
+      setState(() {
+        _colabUrl = _renderUrl;
+        _colabWarning = null;
+        _distances = const [];
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
+      _connectionRetry = Timer(const Duration(seconds: 5), () {
+        unawaited(_connectRender());
+      });
+    } finally {
+      if (mounted) setState(() => _connecting = false);
     }
   }
 
@@ -259,7 +274,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
         setState(() {
           _results = cleaned;
           _status = '${cleaned.length} objects · $ms ms per frame (about $fps FPS)'
-              ' · ${_colabUrl == null ? 'Colab not connected' : 'Colab connected'}';
+              ' · ${_colabUrl != null ? 'Render connected' : (_connecting ? 'Connecting to Render' : 'Render reconnecting')}';
         });
       }
       final url = _colabUrl;
@@ -307,58 +322,20 @@ class _DetectionScreenState extends State<DetectionScreen> {
       });
     } catch (error) {
       if (mounted && session == _session && _colabUrl == baseUrl) {
-        setState(() => _colabWarning = 'Distance server: $error');
+        ++_session;
+        setState(() {
+          _colabWarning = 'Distance server: $error';
+          _colabUrl = null;
+          _distances = const [];
+        });
+        _connectionRetry?.cancel();
+        _connectionRetry = Timer(const Duration(seconds: 5), () {
+          unawaited(_connectRender());
+        });
       }
     } finally {
       _uploading = false;
     }
-  }
-
-  Future<void> _applyColabUrl(String value, {bool save = true}) async {
-    final url = value.trim().replaceFirst(RegExp(r'/+$'), '');
-    if (url.isEmpty) {
-      ++_session;
-      if (mounted) {
-        setState(() {
-          _colabUrl = null;
-          _colabWarning = null;
-          _distances = const [];
-        });
-      }
-      if (save) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.remove(_preferenceKey);
-      }
-      return;
-    }
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty ||
-        uri.path != '') {
-      throw const FormatException('Paste only the HTTPS base URL of the distance server.');
-    }
-    await _depthClient.checkHealth(url);
-    if (!mounted) return;
-    ++_session;
-    setState(() {
-      _colabUrl = url;
-      _colabWarning = null;
-      _distances = const [];
-    });
-    if (save) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_preferenceKey, url);
-    }
-  }
-
-  Future<void> _showColabSettings() async {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _ColabSettingsDialog(
-        initialUrl: _colabUrl ?? '',
-        applyUrl: _applyColabUrl,
-      ),
-    );
   }
 
   /// Campus model runs on every 3rd frame: stairs + 8 campus objects.
@@ -886,6 +863,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   @override
   void dispose() {
     ++_session;
+    _connectionRetry?.cancel();
     _keys.setMethodCallHandler(null);
     _http.close();
     _controller?.stopImageStream();
@@ -929,7 +907,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
               right: 0,
               child: Container(
                 color: const Color(0xCC0F1B3D),
-                padding: const EdgeInsets.fromLTRB(12, 12, 56, 12),
+                padding: const EdgeInsets.all(12),
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
@@ -937,15 +915,6 @@ class _DetectionScreenState extends State<DetectionScreen> {
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),
-              ),
-            ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: IconButton(
-                onPressed: _showColabSettings,
-                icon: const Icon(Icons.settings, color: Colors.white),
-                tooltip: 'Connect distance server',
               ),
             ),
           ],
@@ -960,100 +929,4 @@ class _Say {
   final String text;
   final bool urgent;
   const _Say(this.text, this.urgent);
-}
-
-class _ColabSettingsDialog extends StatefulWidget {
-  const _ColabSettingsDialog({
-    required this.initialUrl,
-    required this.applyUrl,
-  });
-
-  final String initialUrl;
-  final Future<void> Function(String) applyUrl;
-
-  @override
-  State<_ColabSettingsDialog> createState() => _ColabSettingsDialogState();
-}
-
-class _ColabSettingsDialogState extends State<_ColabSettingsDialog> {
-  late final TextEditingController _input;
-  bool _connecting = false;
-  String? _errorMessage;
-
-  @override
-  void initState() {
-    super.initState();
-    _input = TextEditingController(text: widget.initialUrl);
-  }
-
-  @override
-  void dispose() {
-    _input.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit(String url) async {
-    if (_connecting) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _connecting = true;
-      _errorMessage = null;
-    });
-    try {
-      await widget.applyUrl(url);
-      if (!mounted) return;
-      Navigator.of(context).pop();
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _connecting = false;
-        _errorMessage = error.toString();
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_connecting,
-      child: AlertDialog(
-        title: const Text('Connect distance to Colab'),
-        scrollable: true,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('YOLO detection runs on the phone. Paste the '
-                'permanent Render HTTPS URL for distance estimates.'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _input,
-              enabled: !_connecting,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: 'Colab HTTPS URL',
-                hintText: 'https://basirati.onrender.com',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_errorMessage != null)
-              Text(_errorMessage!, style: const TextStyle(color: Colors.red)),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: _connecting ? null : () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: _connecting ? null : () => _submit(''),
-            child: const Text('Disconnect'),
-          ),
-          FilledButton(
-            onPressed: _connecting ? null : () => _submit(_input.text),
-            child: Text(_connecting ? 'Connecting…' : 'Connect'),
-          ),
-        ],
-      ),
-    );
-  }
 }
