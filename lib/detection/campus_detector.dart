@@ -14,6 +14,16 @@ import 'yolo_detector.dart';
 /// so the 10-class and the 9-class campus model both work without changing code.
 /// Same steps as StairsDetector; YoloDetector and StairsDetector are not changed.
 class CampusDetector {
+  /// Square crop instead of squeezing (added). The camera image is tall (e.g. 720 x 1280);
+  /// squeezing it into a square made every object half as tall (round coins became ovals,
+  /// far objects too thin to detect). Now a square with the full width is cut out,
+  /// [cropY] says where: 0 = top, 0.5 = middle, 1 = bottom. Boxes are given back in
+  /// full-image coordinates (0..1), so the rest of the app is unchanged.
+  /// Set useSquareCrop = false to go back to the old squeeze.
+  static const bool useSquareCrop = true;
+  static const double _pad = 114 / 255; // grey bars, as in YOLO training
+  double _cropX0 = 0, _cropY0 = 0, _cropW = 1, _cropH = 1;
+
   final String modelPath;
   final String labelsPath;
   final double confThreshold;
@@ -46,7 +56,15 @@ class CampusDetector {
     this.ignoredLabels = const <String>{},
     this.onlyLabels = const <String>{},
     this.obstacleLabels = const <String>{},
+    this.cropY = 0.6,
+    this.fitWhole = false,
   });
+
+  /// true = the whole picture with grey bars at the sides (nothing cut off), e.g. for money.
+  final bool fitWhole;
+
+  /// Where the square is cut from the tall camera image: 0 = top, 0.5 = middle, 1 = bottom.
+  final double cropY;
 
   Future<void> load() async {
     final labelsText = await rootBundle.loadString(labelsPath);
@@ -85,7 +103,7 @@ class CampusDetector {
     if (interpreter == null) return [];
     _fillInput(image, rotation);
     interpreter.run(_input.buffer, _output.buffer);
-    return _nonMaxSuppression(_readCandidates());
+    return _nonMaxSuppression(_readCandidates()).map(_toFullImage).toList();
   }
 
   // ---------- 1. Camera frame (YUV) -> model input ----------
@@ -104,10 +122,38 @@ class CampusDetector {
     final s = _inputSize;
     final area = s * s;
 
+    // square crop (side = shorter side), whole picture with grey bars (side = longer side,
+    // fitWhole), or the old squeeze
+    final short = uprightW < uprightH ? uprightW : uprightH;
+    final long = uprightW < uprightH ? uprightH : uprightW;
+    final side = fitWhole ? long : short;
+    final cropWpx = useSquareCrop ? side : uprightW;
+    final cropHpx = useSquareCrop ? side : uprightH;
+    final x0 = ((uprightW - cropWpx) * 0.5).round();
+    final y0 = ((uprightH - cropHpx) * cropY).round();
+    _cropX0 = x0 / uprightW;
+    _cropY0 = y0 / uprightH;
+    _cropW = cropWpx / uprightW;
+    _cropH = cropHpx / uprightH;
+
     for (int j = 0; j < s; j++) {
-      final uy = (j * uprightH) ~/ s;
+      final uy = y0 + (j * cropHpx) ~/ s;
       for (int i = 0; i < s; i++) {
-        final ux = (i * uprightW) ~/ s;
+        final ux = x0 + (i * cropWpx) ~/ s;
+        if (ux < 0 || ux >= uprightW || uy < 0 || uy >= uprightH) {
+          // outside the picture (fitWhole): grey, like the bars used in training
+          final idx = j * s + i;
+          if (_inputChannelsFirst) {
+            _input[idx] = _pad;
+            _input[area + idx] = _pad;
+            _input[2 * area + idx] = _pad;
+          } else {
+            _input[idx * 3] = _pad;
+            _input[idx * 3 + 1] = _pad;
+            _input[idx * 3 + 2] = _pad;
+          }
+          continue;
+        }
 
         // Map the upright pixel back to the sensor image.
         int sx, sy;
@@ -151,6 +197,18 @@ class CampusDetector {
       }
     }
   }
+
+  /// Crop coordinates (0..1) -> full upright image coordinates (0..1).
+  Detection _toFullImage(Detection d) => Detection(
+        classId: d.classId,
+        label: d.label,
+        score: d.score,
+        left: _cropX0 + d.left * _cropW,
+        top: _cropY0 + d.top * _cropH,
+        right: _cropX0 + d.right * _cropW,
+        bottom: _cropY0 + d.bottom * _cropH,
+        isObstacle: d.isObstacle,
+      );
 
   static double _clamp(double x) => x < 0 ? 0 : (x > 255 ? 255 : x);
 

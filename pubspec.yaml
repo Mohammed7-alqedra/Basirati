@@ -1,4 +1,4 @@
-name: baseerte_ai
+﻿name: baseerte_ai
 description: "Basirati detection, stairs direction, currency, room OCR and Colab depth"
 publish_to: 'none'
 version: 1.2.0+3
@@ -28,11 +28,12 @@ flutter:
   assets:
     - assets/yolo11n.tflite
     - assets/labels.txt
-    - assets/campus9_float32.tflite
-    - assets/campus9_labels.txt
+    - assets/campus13_float32.tflite
+    - assets/campus13_labels.txt
     - assets/helper_float32.tflite
     - assets/helper_labels.txt
     - assets/currency_float32.tflite
     - assets/currency_labels.txt
     - assets/stairsdir_float32.tflite
     - assets/stairsdir_labels.txt
+

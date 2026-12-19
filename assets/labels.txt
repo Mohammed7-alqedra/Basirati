@@ -58,9 +58,9 @@ chair
 couch
 potted plant
 bed
-dining table
+table
 toilet
-tv
+screen
 laptop
 mouse
 remote

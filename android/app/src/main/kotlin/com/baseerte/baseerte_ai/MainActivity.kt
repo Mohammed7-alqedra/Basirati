@@ -1,4 +1,4 @@
-package com.baseerte.baseerte_ai
+﻿package com.baseerte.baseerte_ai
 
 import android.os.Handler
 import android.os.Looper
@@ -96,3 +96,4 @@ class MainActivity : FlutterActivity() {
         private const val DOUBLE_PRESS_MS = 400L
     }
 }
+

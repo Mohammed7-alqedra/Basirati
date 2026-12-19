@@ -7,3 +7,7 @@ wet floor sign
 elevator
 traffic cone
 bollard
+student chair
+window
+board
+bench

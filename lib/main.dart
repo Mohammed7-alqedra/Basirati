@@ -1,13 +1,8 @@
-import 'dart:async';
-
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:http/http.dart' as http;
-import 'depth/colab_depth_client.dart';
-import 'depth/frame_encoder.dart';
 
 import 'detection/campus_detector.dart';
 import 'detection/stairs_detector.dart'; // StairsAlert (when to say "Stairs ahead")
@@ -49,18 +44,6 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // Volume keys come from android/.../MainActivity.kt through this channel.
   static const _keys = MethodChannel('basirati/keys');
 
-  static const _renderUrl = 'https://basirati-depth-test.onrender.com';
-  Timer? _connectionRetry;
-  bool _connecting = false;
-  final _http = http.Client();
-  late final ColabDepthClient _depthClient = ColabDepthClient(_http);
-  List<DepthEstimate> _distances = const [];
-  bool _uploading = false;
-  int _session = 0;
-  DateTime _lastUpload = DateTime.fromMillisecondsSinceEpoch(0);
-  String? _colabUrl;
-  String? _colabWarning;
-  bool _modelReady = false;
   final _detector = YoloDetector();
   final _tts = FlutterTts();
   CameraController? _controller;
@@ -69,14 +52,16 @@ class _DetectionScreenState extends State<DetectionScreen> {
   String _status = 'Starting camera…';
 
   // ---------- Stairs (added) ----------
-  // Campus model (campus9): finds the stairs and 8 more campus objects.
+  // Campus model (campus13): finds the stairs and 12 more campus objects.
+  // Classes 0-8 are the same as campus9; new: student chair, window, board, bench.
   // It replaces the stairs-only model.
   final _campus = CampusDetector(
-    modelPath: 'assets/campus9_float32.tflite',
-    labelsPath: 'assets/campus9_labels.txt',
+    modelPath: 'assets/campus13_float32.tflite',
+    labelsPath: 'assets/campus13_labels.txt',
     confThreshold: 0.4,
     ignoredLabels: {'handrail'}, // only matters if the 10-class model is used
-    obstacleLabels: {'stairs', 'trash bin', 'fire extinguisher', 'wet floor sign', 'traffic cone', 'bollard'},
+    obstacleLabels: {'stairs', 'trash bin', 'fire extinguisher', 'wet floor sign', 'traffic cone', 'bollard', 'bench'},
+    cropY: 0.75, // keep more of the floor in front (stairs), cut more of the ceiling
   );
   List<Detection> _campusResults = []; // everything except stairs (stairs go to _stairsResults)
 
@@ -89,6 +74,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     labelsPath: 'assets/helper_labels.txt',
     confThreshold: 0.4,
     onlyLabels: {'handrail'},
+    cropY: 0.75, // keep more of the floor in front (stairs), cut more of the ceiling
   );
   bool _helperReady = false;
   bool _handrailSaid = false;
@@ -111,6 +97,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     modelPath: 'assets/currency_float32.tflite',
     labelsPath: 'assets/currency_labels.txt',
     confThreshold: 0.7,
+    fitWhole: true, // money can be anywhere in the hand: keep the whole picture, nothing cut off
   );
   bool _moneyReady = false;
   int _moneyFramesLeft = 0;            // > 0 while a money check runs
@@ -153,6 +140,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     modelPath: 'assets/stairsdir_float32.tflite',
     labelsPath: 'assets/stairsdir_labels.txt',
     confThreshold: 0.5,
+    cropY: 0.75, // keep more of the floor in front (stairs), cut more of the ceiling
   );
   bool _dirReady = false;
   final List<String?> _dirVotes = [];     // while stairs are seen
@@ -165,43 +153,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
     WakelockPlus.enable(); // keep the screen on, or the camera stops
     _keys.setMethodCallHandler(_onKey);
     _start();
-    unawaited(_connectRender());
   }
-
-  Future<void> _connectRender() async {
-    if (!mounted || _connecting || _colabUrl != null) return;
-    _connectionRetry?.cancel();
-    setState(() {
-      _connecting = true;
-      _colabWarning = 'Connecting to Render…';
-    });
-    try {
-      await _depthClient.checkHealth(_renderUrl);
-      if (!mounted) return;
-      ++_session;
-      setState(() {
-        _colabUrl = _renderUrl;
-        _colabWarning = null;
-        _distances = const [];
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
-      _connectionRetry = Timer(const Duration(seconds: 5), () {
-        unawaited(_connectRender());
-      });
-    } finally {
-      if (mounted) setState(() => _connecting = false);
-    }
-  }
-
-
 
   Future<void> _start() async {
     try {
       await _detector.load();
-      _modelReady = true;
-      if (!mounted) { _detector.close(); return; }
       // Campus model: if it fails to load, the rest of the app keeps working.
       try {
         await _campus.load();
@@ -263,29 +219,17 @@ class _DetectionScreenState extends State<DetectionScreen> {
     try {
       final results =
           _detector.detect(image, _controller!.description.sensorOrientation);
-      final freshCampus = _checkStairs(image);
+      _checkStairs(image);
       _checkRoomFrame(image);
       _checkMoney(image);
       _checkChair(results);
       final ms = DateTime.now().difference(start).inMilliseconds;
       final fps = ms > 0 ? 1000 ~/ ms : 0;
-      final cleaned = _cleanCoco(results);
       if (mounted) {
         setState(() {
-          _results = cleaned;
-          _status = '${cleaned.length} objects · $ms ms per frame (about $fps FPS)'
-              ' · ${_colabUrl != null ? 'Render connected' : (_connecting ? 'Connecting to Render' : 'Render reconnecting')}';
+          _results = _remember(_cocoMemory, _cleanCoco(results));
+          _status = '${results.length} objects · $ms ms per frame (about $fps FPS)';
         });
-      }
-      final url = _colabUrl;
-      final now = DateTime.now();
-      final sent = [...cleaned, ...freshCampus];
-      if (mounted && url != null && sent.isNotEmpty && !_uploading &&
-          now.difference(_lastUpload) >= const Duration(milliseconds: 1800)) {
-        _uploading = true;
-        _lastUpload = now;
-        unawaited(_requestDistances(image, _controller!.description.sensorOrientation,
-            List<Detection>.unmodifiable(sent), url, _session, now));
       }
     } catch (e) {
       if (mounted) setState(() => _status = 'Detection error: $e');
@@ -294,60 +238,16 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
   }
 
-  Future<void> _requestDistances(
-    CameraImage frame,
-    int rotation,
-    List<Detection> sent,
-    String baseUrl,
-    int session,
-    DateTime capturedAt,
-  ) async {
-    try {
-      final jpeg = await jpegFromCameraFrame(frame, rotation);
-      if (!mounted || session != _session || _colabUrl != baseUrl) return;
-      final distances = await _depthClient.estimate(
-        baseUrl: baseUrl,
-        jpeg: jpeg,
-        detections: sent,
-      );
-      if (!mounted || session != _session || _colabUrl != baseUrl) return;
-      // Don't apply old measurements to a live, moving camera picture.
-      if (DateTime.now().difference(capturedAt) >
-          const Duration(seconds: 6)) {
-        return;
-      }
-      setState(() {
-        _distances = distances;
-        _colabWarning = null;
-      });
-    } catch (error) {
-      if (mounted && session == _session && _colabUrl == baseUrl) {
-        ++_session;
-        setState(() {
-          _colabWarning = 'Distance server: $error';
-          _colabUrl = null;
-          _distances = const [];
-        });
-        _connectionRetry?.cancel();
-        _connectionRetry = Timer(const Duration(seconds: 5), () {
-          unawaited(_connectRender());
-        });
-      }
-    } finally {
-      _uploading = false;
-    }
-  }
-
   /// Campus model runs on every 3rd frame: stairs + 8 campus objects.
   /// Any error turns this check off; the rest of the app keeps working.
-  List<Detection> _checkStairs(CameraImage image) {
-    if (!_stairsReady) return const [];
+  void _checkStairs(CameraImage image) {
+    if (!_stairsReady) return;
     _frameCount++;
-    if (_frameCount % 3 != 1) return const [];
+    if (_frameCount % 3 != 1) return;
     try {
       final all = _campus.detect(image, _controller!.description.sensorOrientation);
       _stairsResults = all.where((d) => d.label == 'stairs').toList();
-      _campusResults = all.where((d) => d.label != 'stairs').toList();
+      _campusResults = _remember(_campusMemory, all.where((d) => d.label != 'stairs').toList());
       // direction model: when campus9 sees stairs, and during the tilt check (then it also
       // looks for stairs by itself). Run once per check.
       final tilting = _railCheckUntil != null;
@@ -357,13 +257,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final message = _withDirection(_stairsAlert.update(_stairsResults, DateTime.now()), _dirVotes);
       final say = _withHandrail(image, message);
       if (say != null) _speak(say, urgent: true); // stairs / handrail = safety: goes first
-      return all;
     } catch (e) {
       _stairsReady = false;
       _stairsResults = [];
       _campusResults = [];
       debugPrint('Campus model error: $e');
-      return const [];
     }
   }
 
@@ -501,19 +399,56 @@ class _DetectionScreenState extends State<DetectionScreen> {
     return 'Stairs going $dir ${message.substring(7)}';
   }
 
+  // ---------- Short memory (added) ----------
+  // A far object is sometimes found in one image and missed in the next. An object stays
+  // "seen" for 1.5 seconds after its last detection, so the boxes and the long-press description
+  // do not flicker. (Stairs and money have their own 2-of-3 voting and do not use this.)
+  final List<_Seen> _cocoMemory = [];
+  final List<_Seen> _campusMemory = [];
+  static const _memoryTime = Duration(milliseconds: 1500);
+
+  List<Detection> _remember(List<_Seen> memory, List<Detection> now) {
+    try {
+      final t = DateTime.now();
+      memory.removeWhere((m) => t.difference(m.time) > _memoryTime);
+      bool sameObject(Detection a, Detection b) => a.label == b.label && _sameThing(a, b);
+      final kept = [...now];
+      for (final m in memory) {
+        if (!now.any((d) => sameObject(d, m.d))) kept.add(m.d);
+      }
+      memory.removeWhere((m) => now.any((d) => sameObject(d, m.d)));
+      memory.addAll(now.map((d) => _Seen(d, t)));
+      return kept;
+    } catch (e) {
+      debugPrint('Memory error: $e');
+      return now;
+    }
+  }
+
   // ---------- COCO clean-up (added) ----------
   /// The general COCO model does not know our campus objects, so it gives them the closest
   /// COCO name: a handrail -> "bench", a bookshelf -> "refrigerator".
   /// 1) If a COCO box sits on a campus9 / handrail box, the campus name wins (COCO box removed).
   /// 2) "bench" and "refrigerator" are rare on campus and are the usual wrong names,
   ///    so they need a higher score (0.7), and "bench" is not said at all while stairs are around.
-  static const _cocoStrict = {'bench', 'refrigerator'};
+  // bench: 0.5 is enough now, because rule 3 below removes a bench that is really a handrail
+  // (at 0.7 a real bench was often missed: its score goes up and down between frames).
+  static const _cocoStrict = {'refrigerator'};
+  /// 3) A real bench often stands under a railing (it was removed by rule 1). So a "bench" is
+  ///    removed by a handrail box only when the two boxes are almost the same box (IoU 0.5+),
+  ///    which is the case where COCO calls the handrail itself "bench".
   List<Detection> _cleanCoco(List<Detection> coco) {
     try {
       final ours = [..._stairsResults, ..._campusResults, ..._handrailResults];
       return coco.where((d) {
-        if (ours.any((o) => _sameThing(d, o))) return false;
+        if (d.label == 'bench') {
+          if (_handrailResults.any((r) => _iou(d, r) >= 0.5)) return false;
+          if ([..._stairsResults, ..._campusResults].any((o) => _sameThing(d, o))) return false;
+        } else if (ours.any((o) => _sameThing(d, o))) {
+          return false;
+        }
         if (_cocoStrict.contains(d.label) && d.score < 0.7) return false;
+        if (d.label == 'bench' && d.score < 0.5) return false;
         if (d.label == 'bench' && _stairsAlert.active) return false;
         return true;
       }).toList();
@@ -521,6 +456,16 @@ class _DetectionScreenState extends State<DetectionScreen> {
       debugPrint('COCO clean-up error: $e');
       return coco; // if anything goes wrong, keep the old behaviour
     }
+  }
+
+  /// Overlap / union of two boxes (0 = apart, 1 = the same box).
+  double _iou(Detection a, Detection b) {
+    final w = (a.right < b.right ? a.right : b.right) - (a.left > b.left ? a.left : b.left);
+    final h = (a.bottom < b.bottom ? a.bottom : b.bottom) - (a.top > b.top ? a.top : b.top);
+    if (w <= 0 || h <= 0) return 0;
+    final inter = w * h;
+    final union = a.width * a.height + b.width * b.height - inter;
+    return union > 0 ? inter / union : 0;
   }
 
   /// true when most of the smaller box is inside the other one.
@@ -553,7 +498,12 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _chairFramesLeft--;
     try {
       final clean = _cleanCoco(coco);
-      final chairs = clean.where((d) => d.label == 'chair' || d.label == 'couch').toList();
+      // COCO chairs + our "student chair" (a COCO chair on a student chair box was already
+      // removed by the clean-up, so the same chair is not counted twice)
+      final chairs = [
+        ...clean.where((d) => d.label == 'chair' || d.label == 'couch'),
+        ..._campusResults.where((d) => d.label == 'student chair'),
+      ];
       final people = clean.where((d) => d.label == 'person').toList();
       final empty = chairs.where((c) => !people.any((p) => _personOnChair(p, c))).toList();
       if (chairs.length > _chairsSeen) _chairsSeen = chairs.length;
@@ -770,18 +720,12 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
     final groups = <String, int>{};
     for (final d in results) {
-      final estimate = estimateForObject(d, _distances, DateTime.now());
-      final meters = estimate == null ? '' : ', about ${estimate.meters.toStringAsFixed(1)} meters';
-      final key = '${d.label}|${d.direction}$meters';
+      final key = '${d.label}|${d.direction}';
       groups[key] = (groups[key] ?? 0) + 1;
     }
     final phrases = groups.entries.map((e) {
       final parts = e.key.split('|');
-      final label = parts[0];
-      final detail = parts[1];
-      final comma = detail.indexOf(',');
-      final direction = comma < 0 ? detail : detail.substring(0, comma);
-      final meters = comma < 0 ? '' : detail.substring(comma);
+      final label = parts[0], direction = parts[1];
       final plural = label == 'person'
           ? 'people'
           : label == 'bookshelf'
@@ -795,7 +739,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
           : direction == 'right'
               ? 'on your right'
               : 'ahead';
-      return '$name $where$meters';
+      return '$name $where';
     });
     _speak(phrases.join(', '));
   }
@@ -862,13 +806,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   @override
   void dispose() {
-    ++_session;
-    _connectionRetry?.cancel();
-    _keys.setMethodCallHandler(null);
-    _http.close();
     _controller?.stopImageStream();
     _controller?.dispose();
-    if (_modelReady) _detector.close();
+    _detector.close();
     _campus.close();
     _helper.close();
     _stairsDir.close();
@@ -895,8 +835,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
                     fit: StackFit.expand,
                     children: [
                       CameraPreview(c),
-                      CustomPaint(painter: OverlayPainter([..._results, ..._stairsResults, ..._campusResults], _distances)),
-                      CustomPaint(painter: OverlayPainter([..._handrailResults, ..._moneyResults], const [], showDistance: false)),
+                      CustomPaint(painter: OverlayPainter(_results)),
+                      CustomPaint(painter: OverlayPainter(_stairsResults)),
+                      CustomPaint(painter: OverlayPainter(_campusResults)),
+                      CustomPaint(painter: OverlayPainter(_handrailResults)),
+                      CustomPaint(painter: OverlayPainter(_moneyResults)),
                     ],
                   ),
                 ),
@@ -911,7 +854,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
-                    _colabWarning == null ? _status : '$_status\n$_colabWarning',
+                    _status,
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),
@@ -929,4 +872,11 @@ class _Say {
   final String text;
   final bool urgent;
   const _Say(this.text, this.urgent);
+}
+
+/// An object and when it was last seen (short memory).
+class _Seen {
+  final Detection d;
+  final DateTime time;
+  const _Seen(this.d, this.time);
 }
