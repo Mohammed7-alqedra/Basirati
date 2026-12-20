@@ -18,6 +18,7 @@ class DepthEstimate {
     this.proximityLevel,
     this.dangerTier,
     this.direction,
+    this.shouldVibrate = false,
   });
 
   final String label;
@@ -27,6 +28,8 @@ class DepthEstimate {
   final String? proximityLevel;
   final String? dangerTier;
   final String? direction;
+  /// Server's should_vibrate (confirmed in 2 of 3 replies + critical) AND an obstacle (Nawal).
+  final bool shouldVibrate;
 
   bool get isNear => switch (dangerTier) {
         'critical' || 'warning' => true,
@@ -193,6 +196,12 @@ List<DepthEstimate> parseDepthEstimates(Object? values, DateTime measuredAt) {
         'right' => 'right',
         _ => null,
       },
+      // Vibrate only for obstacles (person, chair, car, stairs...), not for
+      // info objects (cup, book, phone...). The server sends isObstacle back as received.
+      // Also when the server says "critical" (1.5 m or closer) without its 2-of-3 confirmation:
+      // a slow server forgets objects after 3 s, so its confirmation can never happen.
+      shouldVibrate: item['isObstacle'] == true &&
+          (item['should_vibrate'] == true || item['danger_tier'] == 'critical'),
     ));
   }
   return estimates;

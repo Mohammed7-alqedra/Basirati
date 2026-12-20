@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:http/http.dart' as http;
 import 'depth/colab_depth_client.dart';
 import 'depth/frame_encoder.dart';
+import 'feedback/vibration_manager.dart';
 
 import 'detection/campus_detector.dart';
 import 'detection/stairs_detector.dart'; // StairsAlert (when to say "Stairs ahead")
@@ -63,6 +64,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   String? _colabWarning;
   final _detector = YoloDetector();
   final _tts = FlutterTts();
+  final _vibration = VibrationManager(); // danger-zone vibration (Nawal)
   CameraController? _controller;
   List<Detection> _results = [];
   bool _busy = false;
@@ -170,6 +172,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     WakelockPlus.enable(); // keep the screen on, or the camera stops
     _keys.setMethodCallHandler(_onKey);
     _start();
+    unawaited(_vibration.init());
     unawaited(_connectRender());
   }
 
@@ -189,6 +192,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
         _colabWarning = null;
         _distances = const [];
       });
+      unawaited(_vibration.testPulse()); // one short buzz = connected + vibration works
     } catch (_) {
       if (!mounted) return;
       setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
@@ -267,6 +271,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final results =
           _detector.detect(image, _controller!.description.sensorOrientation);
       final freshCampus = _checkStairs(image);
+      // Campus model runs on every 3rd frame: upload on those frames so stairs, trash bins,
+      // cones... get a distance (and vibration) too, not only COCO objects.
+      final campusFrame = !_stairsReady || _frameCount % 3 == 1;
       _checkRoomFrame(image);
       _checkMoney(image);
       _checkChair(results);
@@ -282,7 +289,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final url = _colabUrl;
       final now = DateTime.now();
       final sent = [...cleaned, ...freshCampus];
-      if (mounted && url != null && sent.isNotEmpty && !_uploading &&
+      if (mounted && url != null && campusFrame && sent.isNotEmpty && !_uploading &&
           now.difference(_lastUpload) >= const Duration(milliseconds: 1800)) {
         _uploading = true;
         _lastUpload = now;
@@ -316,8 +323,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
       // Don't apply old measurements to a live, moving camera picture.
       if (DateTime.now().difference(capturedAt) >
           const Duration(seconds: 6)) {
+        unawaited(_vibration.reset()); // old reply: forget the danger state (Nawal)
         return;
       }
+      // Vibration (Nawal): a confirmed obstacle is in the danger zone.
+      _vibration.onServerReply(distances.any((d) => d.shouldVibrate));
       setState(() {
         _distances = distances;
         _colabWarning = null;
@@ -325,6 +335,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     } catch (error) {
       if (mounted && session == _session && _colabUrl == baseUrl) {
         ++_session;
+        unawaited(_vibration.reset());
         setState(() {
           _colabWarning = 'Distance server: $error';
           _colabUrl = null;
@@ -929,6 +940,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _room.close();
     _money.close();
     _tts.stop();
+    unawaited(_vibration.reset());
     WakelockPlus.disable();
     super.dispose();
   }
