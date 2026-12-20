@@ -4,7 +4,7 @@ Basirati is an Android assistive-vision graduation project designed to help peop
 
 ## Current development status
 
-The active detection implementation is the updated Campus13 package, introduced in commit `b4464fe`. It replaces the previous Campus9 implementation rather than combining the two. The current application is configured for independent YOLO testing: it does not connect to Render or upload camera frames for distance estimation. The separate Maya Update 14 distance backend and Flutter depth client are retained for later integration.
+The active detection implementation is the updated Campus13 package, introduced in commit `b4464fe`. It replaces the previous Campus9 implementation rather than combining the two. After successful independent YOLO testing reported by the team, automatic Render integration has been restored for distance testing. The application sends sampled camera frames and fresh detections to the separate Maya Update 14 backend.
 
 Static analysis passed and all six automated tests passed after the replacement. Physical-device recognition, release-build behavior, distance accuracy and end-to-end integration still require validation.
 
@@ -93,7 +93,7 @@ Service URL: https://basirati-depth-test.onrender.com
 
 The backend is deployed separately from the APK using the `render_backend/` Docker configuration. Colab is not required for the standalone service. The current fixed model input is 462 × 266 for the supported 9:16 portrait preprocessing path. The free Render instance may sleep and experience cold starts.
 
-Automatic connection and reconnection were implemented in the earlier Flutter integration, but the new YOLO-only application does not currently invoke that integration. Reconnecting it requires adapting the retained client and distance display to the new application. The legacy gateway remains in the repository for historical compatibility.
+Automatic connection and reconnection are restored in the Campus13 application. The distance overlay uses backend danger tiers; long-press descriptions include available distances. End-to-end testing is pending. The legacy gateway remains in the repository for historical compatibility.
 
 ## Build and test
 
@@ -106,9 +106,9 @@ flutter test
 flutter run --release
 ```
 
-Connect an Android phone with USB debugging enabled for physical-device testing. Grant camera permission when prompted. The current YOLO-only test does not require Colab or Render.
+Connect an Android phone with USB debugging enabled for physical-device testing. Grant camera permission when prompted. Distance testing requires internet access and the Render service, but not Colab.
 
-Test object recognition, campus classes, stair and handrail alerts, room OCR, empty-chair search, currency recognition, speech priority and volume controls independently. Then validate the distance backend and reconnect it in a separate integration step.
+Test object recognition, campus classes, stair and handrail alerts, room OCR, empty-chair search, currency recognition, speech priority and volume controls independently. Validate the distance backend and the restored end-to-end connection.
 
 ## Known limitations
 

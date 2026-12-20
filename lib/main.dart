@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'package:http/http.dart' as http;
+import 'depth/colab_depth_client.dart';
+import 'depth/frame_encoder.dart';
 
 import 'detection/campus_detector.dart';
 import 'detection/stairs_detector.dart'; // StairsAlert (when to say "Stairs ahead")
@@ -44,6 +50,17 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // Volume keys come from android/.../MainActivity.kt through this channel.
   static const _keys = MethodChannel('basirati/keys');
 
+  static const _renderUrl = 'https://basirati-depth-test.onrender.com';
+  Timer? _connectionRetry;
+  bool _connecting = false;
+  final _http = http.Client();
+  late final ColabDepthClient _depthClient = ColabDepthClient(_http);
+  List<DepthEstimate> _distances = const [];
+  bool _uploading = false;
+  int _session = 0;
+  DateTime _lastUpload = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _colabUrl;
+  String? _colabWarning;
   final _detector = YoloDetector();
   final _tts = FlutterTts();
   CameraController? _controller;
@@ -153,7 +170,37 @@ class _DetectionScreenState extends State<DetectionScreen> {
     WakelockPlus.enable(); // keep the screen on, or the camera stops
     _keys.setMethodCallHandler(_onKey);
     _start();
+    unawaited(_connectRender());
   }
+
+  Future<void> _connectRender() async {
+    if (!mounted || _connecting || _colabUrl != null) return;
+    _connectionRetry?.cancel();
+    setState(() {
+      _connecting = true;
+      _colabWarning = 'Connecting to Render…';
+    });
+    try {
+      await _depthClient.checkHealth(_renderUrl);
+      if (!mounted) return;
+      ++_session;
+      setState(() {
+        _colabUrl = _renderUrl;
+        _colabWarning = null;
+        _distances = const [];
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
+      _connectionRetry = Timer(const Duration(seconds: 5), () {
+        unawaited(_connectRender());
+      });
+    } finally {
+      if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+
 
   Future<void> _start() async {
     try {
@@ -219,17 +266,28 @@ class _DetectionScreenState extends State<DetectionScreen> {
     try {
       final results =
           _detector.detect(image, _controller!.description.sensorOrientation);
-      _checkStairs(image);
+      final freshCampus = _checkStairs(image);
       _checkRoomFrame(image);
       _checkMoney(image);
       _checkChair(results);
       final ms = DateTime.now().difference(start).inMilliseconds;
       final fps = ms > 0 ? 1000 ~/ ms : 0;
+      final cleaned = _cleanCoco(results);
       if (mounted) {
         setState(() {
-          _results = _remember(_cocoMemory, _cleanCoco(results));
+          _results = _remember(_cocoMemory, cleaned);
           _status = '${results.length} objects · $ms ms per frame (about $fps FPS)';
         });
+      }
+      final url = _colabUrl;
+      final now = DateTime.now();
+      final sent = [...cleaned, ...freshCampus];
+      if (mounted && url != null && sent.isNotEmpty && !_uploading &&
+          now.difference(_lastUpload) >= const Duration(milliseconds: 1800)) {
+        _uploading = true;
+        _lastUpload = now;
+        unawaited(_requestDistances(image, _controller!.description.sensorOrientation,
+            List<Detection>.unmodifiable(sent), url, _session, now));
       }
     } catch (e) {
       if (mounted) setState(() => _status = 'Detection error: $e');
@@ -238,12 +296,56 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
   }
 
+  Future<void> _requestDistances(
+    CameraImage frame,
+    int rotation,
+    List<Detection> sent,
+    String baseUrl,
+    int session,
+    DateTime capturedAt,
+  ) async {
+    try {
+      final jpeg = await jpegFromCameraFrame(frame, rotation);
+      if (!mounted || session != _session || _colabUrl != baseUrl) return;
+      final distances = await _depthClient.estimate(
+        baseUrl: baseUrl,
+        jpeg: jpeg,
+        detections: sent,
+      );
+      if (!mounted || session != _session || _colabUrl != baseUrl) return;
+      // Don't apply old measurements to a live, moving camera picture.
+      if (DateTime.now().difference(capturedAt) >
+          const Duration(seconds: 6)) {
+        return;
+      }
+      setState(() {
+        _distances = distances;
+        _colabWarning = null;
+      });
+    } catch (error) {
+      if (mounted && session == _session && _colabUrl == baseUrl) {
+        ++_session;
+        setState(() {
+          _colabWarning = 'Distance server: $error';
+          _colabUrl = null;
+          _distances = const [];
+        });
+        _connectionRetry?.cancel();
+        _connectionRetry = Timer(const Duration(seconds: 5), () {
+          unawaited(_connectRender());
+        });
+      }
+    } finally {
+      _uploading = false;
+    }
+  }
+
   /// Campus model runs on every 3rd frame: stairs + 8 campus objects.
   /// Any error turns this check off; the rest of the app keeps working.
-  void _checkStairs(CameraImage image) {
-    if (!_stairsReady) return;
+  List<Detection> _checkStairs(CameraImage image) {
+    if (!_stairsReady) return const [];
     _frameCount++;
-    if (_frameCount % 3 != 1) return;
+    if (_frameCount % 3 != 1) return const [];
     try {
       final all = _campus.detect(image, _controller!.description.sensorOrientation);
       _stairsResults = all.where((d) => d.label == 'stairs').toList();
@@ -257,11 +359,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final message = _withDirection(_stairsAlert.update(_stairsResults, DateTime.now()), _dirVotes);
       final say = _withHandrail(image, message);
       if (say != null) _speak(say, urgent: true); // stairs / handrail = safety: goes first
+      return all;
     } catch (e) {
       _stairsReady = false;
       _stairsResults = [];
       _campusResults = [];
       debugPrint('Campus model error: $e');
+      return const [];
     }
   }
 
@@ -720,12 +824,18 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
     final groups = <String, int>{};
     for (final d in results) {
-      final key = '${d.label}|${d.direction}';
+      final estimate = estimateForObject(d, _distances, DateTime.now());
+      final meters = estimate == null ? '' : ', about ${estimate.meters.toStringAsFixed(1)} meters';
+      final key = '${d.label}|${d.direction}$meters';
       groups[key] = (groups[key] ?? 0) + 1;
     }
     final phrases = groups.entries.map((e) {
       final parts = e.key.split('|');
-      final label = parts[0], direction = parts[1];
+      final label = parts[0];
+      final detail = parts[1];
+      final comma = detail.indexOf(',');
+      final direction = comma < 0 ? detail : detail.substring(0, comma);
+      final meters = comma < 0 ? '' : detail.substring(comma);
       final plural = label == 'person'
           ? 'people'
           : label == 'bookshelf'
@@ -739,7 +849,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
           : direction == 'right'
               ? 'on your right'
               : 'ahead';
-      return '$name $where';
+      return '$name $where$meters';
     });
     _speak(phrases.join(', '));
   }
@@ -806,6 +916,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   @override
   void dispose() {
+    ++_session;
+    _connectionRetry?.cancel();
+    _keys.setMethodCallHandler(null);
+    _http.close();
     _controller?.stopImageStream();
     _controller?.dispose();
     _detector.close();
@@ -835,9 +949,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                     fit: StackFit.expand,
                     children: [
                       CameraPreview(c),
-                      CustomPaint(painter: OverlayPainter(_results)),
-                      CustomPaint(painter: OverlayPainter(_stairsResults)),
-                      CustomPaint(painter: OverlayPainter(_campusResults)),
+                      CustomPaint(painter: DepthOverlayPainter([..._results, ..._stairsResults, ..._campusResults], _distances)),
                       CustomPaint(painter: OverlayPainter(_handrailResults)),
                       CustomPaint(painter: OverlayPainter(_moneyResults)),
                     ],
@@ -854,7 +966,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
-                    _status,
+                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Render connected' : 'Connecting to Render')}',
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),
