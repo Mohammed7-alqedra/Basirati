@@ -213,7 +213,7 @@ CAR_LABELS = {"car", "truck", "bus", "vehicle"}
 
 # Distance thresholds in meters (near / medium; anything beyond medium is far)
 DISTANCE_THRESHOLDS = {
-    "indoor":  {"near": 1.5, "medium": 3.0},
+    "indoor":  {"near": 1.5, "medium": 2.0},   # Dec 23: warning is 1.5-2 m (was 3.0)
     "outdoor": {"near": 2.0, "medium": 5.0},
 }
 DEFAULT_ENVIRONMENT = "indoor"

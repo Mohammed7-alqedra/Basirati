@@ -72,12 +72,15 @@ class DepthOverlayPainter extends CustomPainter {
       case 'critical':
       case 'warning':
         final reading = estimate!;
+        // Dec 23: "warning" is 1.5 to 2 m now (the server may still send it up to 3 m)
+        if (reading.dangerTier == 'warning' && reading.meters > 2.0) return null;
         final status = reading.dangerTier!.toUpperCase();
         return 'Near - ${reading.meters.toStringAsFixed(2)} m - $status';
       case 'info':
         return null;
       default:
-        return 'Measuring…';
+        // Dec 22: no distance yet -> only the name (it said "Measuring…" on every box all the time)
+        return '';
     }
   }
 
@@ -109,7 +112,7 @@ class DepthOverlayPainter extends CustomPainter {
               ? const Color(0xFFFF5252)
               : const Color(0xFFB0BEC5);
       canvas.drawRect(rect, boxPaint..color = color);
-      final label = '${d.label} - $direction';
+      final label = '${d.label} ${(d.score * 100).round()}% - $direction'; // Dec 22: score back on the box
       // Fit the complete status on the second line instead of truncating it.
       final maxLabelWidth = math.max(1.0, size.width - 18);
       final distanceProbe = TextPainter(
@@ -125,12 +128,12 @@ class DepthOverlayPainter extends CustomPainter {
         text: TextSpan(
           style: const TextStyle(color: Colors.white, fontSize: 13),
           children: [
-            TextSpan(text: showDistance ? '$label\n' : label),
-            if (showDistance) TextSpan(text: distance, style: TextStyle(color: color, fontSize: distanceFontSize)),
+            TextSpan(text: distance.isNotEmpty ? '$label\n' : label),
+            if (distance.isNotEmpty) TextSpan(text: distance, style: TextStyle(color: color, fontSize: distanceFontSize)),
           ],
         ),
         textDirection: TextDirection.ltr,
-        maxLines: showDistance ? 2 : 1,
+        maxLines: distance.isNotEmpty ? 2 : 1,
         ellipsis: '…',
       )..layout(maxWidth: maxLabelWidth);
       final x = rect.left.clamp(0.0, math.max(0.0, size.width - text.width - 10)).toDouble();

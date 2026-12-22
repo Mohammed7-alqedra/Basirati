@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:vibration/vibration.dart';
 
@@ -7,7 +8,7 @@ import 'package:vibration/vibration.dart';
 /// The server decides when there is danger: should_vibrate = the object was seen
 /// in 2 of the last 3 replies AND it is "critical" (indoor: 1.5 m or closer).
 /// The app vibrates only for obstacles (see colab_depth_client.dart), plays the
-/// pattern and stops it from buzzing on every reply.
+/// pattern together with a soft warning beep, and stops it from buzzing on every reply.
 class VibrationManager {
   // These will come from the helper settings screen later.
   bool enabled = true;
@@ -18,6 +19,13 @@ class VibrationManager {
 
   /// wait, vibrate, wait, vibrate, wait, vibrate (ms) = 3 short pulses, 800 ms in total.
   static const List<int> _pattern = [0, 200, 100, 200, 100, 200];
+
+  // Warning sound (supervisor's request): a soft triple beep played together with the
+  // vibration. Same 800 ms rhythm as the vibration pattern, so both start and end together.
+  bool soundEnabled = true;
+  static const _soundAsset = 'sounds/warning_beep.wav'; // = assets/sounds/warning_beep.wav
+  final AudioPlayer _player = AudioPlayer();
+  bool _soundReady = false;
 
   bool _hasVibrator = false;
   bool _hasAmplitude = false;
@@ -36,6 +44,37 @@ class VibrationManager {
     } catch (e) {
       debugPrint('Vibration not available: $e');
       _hasVibrator = false;
+    }
+    await _prepareSound();
+  }
+
+  /// Loads the beep once. It plays on the media volume (like the speech) and takes no
+  /// audio focus, so it never stops the speech (stairs, money, room number) or other apps.
+  Future<void> _prepareSound() async {
+    try {
+      await _player.setAudioContext(AudioContext(
+        android: AudioContextAndroid(
+          usageType: AndroidUsageType.assistanceNavigationGuidance,
+          audioFocus: AndroidAudioFocus.none,
+        ),
+      ));
+      await _player.setReleaseMode(ReleaseMode.stop); // keep the sound loaded after it ends
+      await _player.setSource(AssetSource(_soundAsset));
+      _soundReady = true;
+    } catch (e) {
+      debugPrint('Warning sound not available: $e');
+      _soundReady = false;
+    }
+  }
+
+  /// Plays the beep from the start. Errors are only logged: the vibration still works.
+  Future<void> _beep() async {
+    if (!soundEnabled || !_soundReady) return;
+    try {
+      await _player.stop(); // back to the start if the last beep is still playing
+      await _player.resume();
+    } catch (e) {
+      debugPrint('Warning sound error: $e');
     }
   }
 
@@ -88,6 +127,7 @@ class VibrationManager {
 
   Future<void> _buzz() async {
     await init();
+    unawaited(_beep()); // warning sound at the same moment as the vibration
     if (!enabled || !_hasVibrator) return;
     try {
       if (_hasAmplitude) {

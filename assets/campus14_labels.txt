@@ -11,3 +11,4 @@ student chair
 window
 board
 bench
+table

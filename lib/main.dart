@@ -51,6 +51,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // Volume keys come from android/.../MainActivity.kt through this channel.
   static const _keys = MethodChannel('basirati/keys');
 
+  static const _renderUrl = 'https://basirati-depth-test.onrender.com';
+  Timer? _connectionRetry;
   bool _connecting = false;
   final _http = http.Client();
   late final ColabDepthClient _depthClient = ColabDepthClient(_http);
@@ -69,15 +71,19 @@ class _DetectionScreenState extends State<DetectionScreen> {
   String _status = 'Starting camera…';
 
   // ---------- Stairs (added) ----------
-  // Campus model (campus13): finds the stairs and 12 more campus objects.
-  // Classes 0-8 are the same as campus9; new: student chair, window, board, bench.
+  // Campus model (campus14, Dec 22): finds the stairs and 13 more campus objects.
+  // Classes 0-8 are the same as campus9; then student chair, window, board, bench (campus13) and table (campus14).
   // It replaces the stairs-only model.
   final _campus = CampusDetector(
-    modelPath: 'assets/campus13_float32.tflite',
-    labelsPath: 'assets/campus13_labels.txt',
+    modelPath: 'assets/campus14_float32.tflite',
+    labelsPath: 'assets/campus14_labels.txt',
     confThreshold: 0.4,
-    ignoredLabels: {'handrail'}, // only matters if the 10-class model is used
-    obstacleLabels: {'stairs', 'trash bin', 'fire extinguisher', 'wet floor sign', 'traffic cone', 'bollard', 'bench'},
+    // board removed Dec 21 (said on an empty wall); traffic cone and bollard removed Dec 21
+    // (not needed on campus); handrail only matters for the 10-class model
+    ignoredLabels: {'handrail', 'board', 'traffic cone', 'bollard'},
+    // student chair added Dec 21: it blocks the way like a COCO chair, so it vibrates too;
+    // table (campus14, the doctors' desk) is an obstacle like COCO's table
+    obstacleLabels: {'stairs', 'trash bin', 'fire extinguisher', 'wet floor sign', 'bench', 'student chair', 'table'},
     cropY: 0.75, // keep more of the floor in front (stairs), cut more of the ceiling
   );
   List<Detection> _campusResults = []; // everything except stairs (stairs go to _stairsResults)
@@ -118,6 +124,26 @@ class _DetectionScreenState extends State<DetectionScreen> {
   );
   bool _moneyReady = false;
   int _moneyFramesLeft = 0;            // > 0 while a money check runs
+  // Money mode (Dec 23): from the money key until the answer has been said, ONLY the money model
+  // runs: no distance, vibration, danger speech, stairs, room number. The person stands still
+  // with the money in the hand, and nothing may cut the answer.
+  DateTime _moneyQuietUntil = DateTime(2000);
+  bool get _moneyMode => _moneyFramesLeft > 0 || DateTime.now().isBefore(_moneyQuietUntil);
+  int _roomTicket = 0; // a money check cancels a room reading that is still running
+  // Room mode (Dec 23): the same for the room number: from the room key until the number has been
+  // said, only the room reader runs (the person stands still in front of the sign).
+  DateTime _roomQuietUntil = DateTime(2000);
+  bool get _roomMode => DateTime.now().isBefore(_roomQuietUntil); // 20 s at most, never stuck
+  bool get _quietMode => _moneyMode || _roomMode;
+
+  /// Money or room key: cut any speech and stop the other things that are running.
+  void _stopOthers() {
+    _chairFramesLeft = 0;     // an empty-chair search still running stops
+    _afterUrgent.clear();
+    _urgentSpeaking = false;
+    _normalSpeaking = null;
+    unawaited(_vibration.reset());
+  }
   bool _moneyTotalOnly = false;        // true = two presses: say only the total
   final List<String?> _moneyVotes = []; // what was seen in each checked frame, e.g. "10 dinars|half dinar" (null = nothing sure)
   List<Detection> _moneyResults = [];
@@ -171,61 +197,38 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _keys.setMethodCallHandler(_onKey);
     _start();
     unawaited(_vibration.init());
+    unawaited(_connectRender());
   }
 
-  Future<void> _showColabSettings() async {
-    if (_connecting) return;
-    String entered = _colabUrl ?? '';
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Colab distance server'),
-        content: TextFormField(
-          initialValue: entered,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          decoration: const InputDecoration(labelText: 'Colab URL', hintText: 'https://...trycloudflare.com'),
-          onChanged: (value) => entered = value,
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(dialogContext, ''), child: const Text('Disconnect')),
-          TextButton(onPressed: () => Navigator.pop(dialogContext, entered), child: const Text('Connect')),
-        ],
-      ),
-    );
-    if (!mounted || result == null) return;
-    final url = result.trim().replaceFirst(RegExp(r'/+$'), '');
-    final uri = Uri.tryParse(url);
-    if (url.isNotEmpty && (uri == null || !['http', 'https'].contains(uri.scheme) || uri.host.isEmpty || uri.hasQuery || uri.hasFragment)) {
-      setState(() => _colabWarning = 'Enter a valid server URL.');
-      return;
-    }
-    final session = ++_session;
-    unawaited(_vibration.reset());
+  Future<void> _connectRender() async {
+    if (!mounted || _connecting || _colabUrl != null) return;
+    _connectionRetry?.cancel();
     setState(() {
-      _colabUrl = null;
-      _distances = const [];
-      _connecting = url.isNotEmpty;
-      _colabWarning = url.isEmpty ? 'Colab disconnected' : 'Connecting to Colab…';
+      _connecting = true;
+      _colabWarning = 'Connecting to Render…';
     });
-    if (url.isEmpty) return;
     try {
-      await _depthClient.checkHealth(url);
-      if (!mounted || session != _session) return;
+      await _depthClient.checkHealth(_renderUrl);
+      if (!mounted) return;
+      ++_session;
       setState(() {
-        _colabUrl = url;
+        _colabUrl = _renderUrl;
         _colabWarning = null;
+        _distances = const [];
       });
-      unawaited(_vibration.testPulse());
-    } catch (error) {
-      if (mounted && session == _session) {
-        setState(() => _colabWarning = 'Colab connection failed: $error');
-      }
+      // (Dec 23: the short buzz when Render connects was removed: Render and vibration are known to work)
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
+      _connectionRetry = Timer(const Duration(seconds: 5), () {
+        unawaited(_connectRender());
+      });
     } finally {
-      if (mounted && session == _session) setState(() => _connecting = false);
+      if (mounted) setState(() => _connecting = false);
     }
   }
+
+
 
   Future<void> _start() async {
     try {
@@ -289,6 +292,22 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _busy = true;
     final start = DateTime.now();
     try {
+      if (_quietMode) {
+        // Money / room mode (Dec 23): only the money model or the room reader runs; other boxes cleared
+        _checkMoney(image);
+        _checkRoomFrame(image);
+        if (mounted) {
+          setState(() {
+            _results = [];
+            _stairsResults = [];
+            _campusResults = [];
+            _handrailResults = [];
+            _distances = const [];
+            _status = _moneyMode ? 'Money check' : 'Room number';
+          });
+        }
+        return;
+      }
       final results =
           _detector.detect(image, _controller!.description.sensorOrientation);
       final freshCampus = _checkStairs(image);
@@ -347,8 +366,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
         unawaited(_vibration.reset()); // old reply: forget the danger state (Nawal)
         return;
       }
+      if (_quietMode) {
+        unawaited(_vibration.reset()); // money / room mode: no vibration, no danger speech (Dec 23)
+        return;
+      }
       // Vibration (Nawal): a confirmed obstacle is in the danger zone.
       _vibration.onServerReply(distances.any((d) => d.shouldVibrate));
+      _sayDanger(distances); // Dec 22: after the beep, say what it is, where and how far
       setState(() {
         _distances = distances;
         _colabWarning = null;
@@ -361,6 +385,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
           _colabWarning = 'Distance server: $error';
           _colabUrl = null;
           _distances = const [];
+        });
+        _connectionRetry?.cancel();
+        _connectionRetry = Timer(const Duration(seconds: 5), () {
+          unawaited(_connectRender());
         });
       }
     } finally {
@@ -543,7 +571,11 @@ class _DetectionScreenState extends State<DetectionScreen> {
     try {
       final t = DateTime.now();
       memory.removeWhere((m) => t.difference(m.time) > _memoryTime);
-      bool sameObject(Detection a, Detection b) => a.label == b.label && _sameThing(a, b);
+      // Same name AND (boxes overlap OR centres close). The centre test (Dec 21) is for small
+      // things (a mouse): when the hand moves, the old and new boxes no longer overlap, and the
+      // same mouse was drawn 3 times.
+      bool sameObject(Detection a, Detection b) =>
+          a.label == b.label && (_sameThing(a, b) || _near(a, b));
       final kept = [...now];
       for (final m in memory) {
         if (!now.any((d) => sameObject(d, m.d))) kept.add(m.d);
@@ -557,6 +589,71 @@ class _DetectionScreenState extends State<DetectionScreen> {
     }
   }
 
+  // ---------- Danger speech (added Dec 22) ----------
+  /// critical (1.5 m or closer; it vibrates and beeps): right after the beep (800 ms) the app says
+  /// what it is, where and how far: "Chair ahead, 1 meter". It cuts other speech (safety).
+  /// warning (1.5 to 3 m): the same sentence, no vibration or beep, and only when nothing else is
+  /// being said, so it never cuts the stairs, money or room number.
+  /// Only the closest obstacle; the same object (name + side) at most every 5 s (critical) or
+  /// every 10 s (warning). Stairs are left out: they have their own warning.
+  final Map<String, DateTime> _dangerSaid = {};
+  final Map<String, DateTime> _warningSaid = {};
+
+  String _distanceWords(double meters) {
+    final half = (meters * 2).round() / 2; // 1.2 -> 1, 1.3 -> 1.5, 2.2 -> 2
+    if (meters < 0.95) return 'less than 1 meter';
+    if (half == half.roundToDouble()) return half.round() == 1 ? '1 meter' : '${half.round()} meters';
+    return '$half meters';
+  }
+
+  String _obstacleSentence(DepthEstimate d) {
+    final where = switch (d.direction) {
+      'left' => 'on your left',
+      'right' => 'on your right',
+      _ => 'ahead',
+    };
+    final name = d.label.isEmpty ? 'Obstacle' : d.label[0].toUpperCase() + d.label.substring(1);
+    return '$name $where, ${_distanceWords(d.meters)}';
+  }
+
+  void _sayDanger(List<DepthEstimate> distances) {
+    try {
+      final now = DateTime.now();
+      _dangerSaid.removeWhere((_, t) => now.difference(t) > const Duration(seconds: 30));
+      _warningSaid.removeWhere((_, t) => now.difference(t) > const Duration(seconds: 30));
+      final critical = distances.where((d) => d.shouldVibrate && d.label != 'stairs').toList()
+        ..sort((a, b) => a.meters.compareTo(b.meters));
+      if (critical.isNotEmpty) {
+        final d = critical.first;
+        final key = '${d.label}|${d.direction}';
+        final last = _dangerSaid[key];
+        if (last != null && now.difference(last) < const Duration(seconds: 5)) return;
+        _dangerSaid[key] = now;
+        final text = _obstacleSentence(d);
+        Future.delayed(const Duration(milliseconds: 900), () {
+          if (mounted) _speak(text, urgent: true); // after the beep; safety message
+        });
+        return;
+      }
+      final warning = distances
+          .where((d) => d.isObstacle && d.dangerTier == 'warning' && d.meters <= 2.0 && d.label != 'stairs')
+          .toList()
+        ..sort((a, b) => a.meters.compareTo(b.meters));
+      if (warning.isEmpty) return;
+      if (_urgentSpeaking || _normalSpeaking != null) return; // never cut other speech
+      final d = warning.first;
+      final key = '${d.label}|${d.direction}';
+      final last = _warningSaid[key];
+      if (last != null && now.difference(last) < const Duration(seconds: 10)) return;
+      final lastCritical = _dangerSaid[key];
+      if (lastCritical != null && now.difference(lastCritical) < const Duration(seconds: 5)) return;
+      _warningSaid[key] = now;
+      _speak(_obstacleSentence(d));
+    } catch (e) {
+      debugPrint('Danger speech error: $e');
+    }
+  }
+
   // ---------- COCO clean-up (added) ----------
   /// The general COCO model does not know our campus objects, so it gives them the closest
   /// COCO name: a handrail -> "bench", a bookshelf -> "refrigerator".
@@ -565,7 +662,9 @@ class _DetectionScreenState extends State<DetectionScreen> {
   ///    so they need a higher score (0.7), and "bench" is not said at all while stairs are around.
   // bench: 0.5 is enough now, because rule 3 below removes a bench that is really a handrail
   // (at 0.7 a real bench was often missed: its score goes up and down between frames).
-  static const _cocoStrict = {'refrigerator'};
+  // toilet (Dec 21): wrong at 0.41 (trash bin) and 0.49 (window sill), so it needs 0.7.
+  // (refrigerator is not checked any more, see yolo_detector.dart)
+  static const _cocoStrict = {'toilet'};
   /// 3) A real bench often stands under a railing (it was removed by rule 1). So a "bench" is
   ///    removed by a handrail box only when the two boxes are almost the same box (IoU 0.5+),
   ///    which is the case where COCO calls the handrail itself "bench".
@@ -579,7 +678,15 @@ class _DetectionScreenState extends State<DetectionScreen> {
         } else if (ours.any((o) => _sameThing(d, o))) {
           return false;
         }
+        // Dec 21: our "student chair" wins over a COCO "chair" on the same chair (the two boxes
+        // are often different sizes, so the usual test missed it and the chair was named twice).
+        if (d.label == 'chair' &&
+            _campusResults.any((o) => o.label == 'student chair' && (_overlapOfSmaller(d, o) > 0.3 || _near(d, o)))) {
+          return false;
+        }
         if (_cocoStrict.contains(d.label) && d.score < 0.7) return false;
+        // Dec 21: person needs 0.5 (it was said on a computer case at 0.40; real people were 0.8+).
+        if (d.label == 'person' && d.score < 0.5) return false;
         if (d.label == 'bench' && d.score < 0.5) return false;
         if (d.label == 'bench' && _stairsAlert.active) return false;
         return true;
@@ -598,6 +705,37 @@ class _DetectionScreenState extends State<DetectionScreen> {
     final inter = w * h;
     final union = a.width * a.height + b.width * b.height - inter;
     return union > 0 ? inter / union : 0;
+  }
+
+  /// Part of the smaller box that is inside the other one (0..1).
+  double _overlapOfSmaller(Detection a, Detection b) {
+    final w = (a.right < b.right ? a.right : b.right) - (a.left > b.left ? a.left : b.left);
+    final h = (a.bottom < b.bottom ? a.bottom : b.bottom) - (a.top > b.top ? a.top : b.top);
+    if (w <= 0 || h <= 0) return 0;
+    final small = (a.width * a.height < b.width * b.height) ? a.width * a.height : b.width * b.height;
+    return small > 0 ? (w * h) / small : 0;
+  }
+
+  /// true when the two box centres are closer than 10% of the picture (Dec 21).
+  bool _near(Detection a, Detection b) {
+    final dx = (a.left + a.right - b.left - b.right) / 2;
+    final dy = (a.top + a.bottom - b.top - b.bottom) / 2;
+    return dx * dx + dy * dy < 0.1 * 0.1;
+  }
+
+  /// Screen only (Dec 21): stairs are always drawn, plus the 5 biggest (= closest) other boxes,
+  /// so a classroom or a lab is readable. Distance, vibration and "what's in front" still use all.
+  static const _maxBoxesOnScreen = 5;
+  List<Detection> _forScreen(List<Detection> all) {
+    try {
+      final stairs = all.where((d) => d.label == 'stairs').toList();
+      final rest = all.where((d) => d.label != 'stairs').toList()
+        ..sort((a, b) => (b.width * b.height).compareTo(a.width * a.height));
+      return [...stairs, ...rest.take(_maxBoxesOnScreen)];
+    } catch (e) {
+      debugPrint('Screen box limit error: $e');
+      return all;
+    }
   }
 
   /// true when most of the smaller box is inside the other one.
@@ -680,10 +818,23 @@ class _DetectionScreenState extends State<DetectionScreen> {
       return;
     }
     if (_moneyFramesLeft > 0) return; // already checking
+    // Money mode: stop everything else and cut any speech (Dec 23)
+    _roomTicket++;            // a room reading still running is dropped
+    _roomFrameTries = 0;
+    _roomBusy = false;
+    _roomQuietUntil = DateTime(2000);
+    _stopOthers();
+    _moneyQuietUntil = DateTime.now().add(const Duration(seconds: 15)); // safety: ends after 15 s at most
     _moneyVotes.clear();
     _moneyTotalOnly = totalOnly;
     _moneyFramesLeft = 6;
-    _speak('Checking money');
+    _speak('Checking money', urgent: true);
+  }
+
+  /// Money answer said: keep the quiet 4 s more so the sentence is not cut, then everything restarts.
+  void _sayMoney(String text) {
+    _moneyQuietUntil = DateTime.now().add(const Duration(seconds: 4));
+    _speak(text, urgent: true);
   }
 
   void _checkMoney(CameraImage image) {
@@ -702,19 +853,20 @@ class _DetectionScreenState extends State<DetectionScreen> {
           _moneyFramesLeft = 0;
           _moneyResults = [];
           final pieces = seen.split('|');
-          _speak(_moneyTotalOnly ? _moneyTotal(pieces) : _moneySentence(pieces));
+          _sayMoney(_moneyTotalOnly ? _moneyTotal(pieces) : _moneySentence(pieces));
           return;
         }
       }
       if (_moneyFramesLeft == 0) {
         _moneyResults = [];
-        _speak('Not sure. Show one note at a time, or spread the coins on your hand');
+        _sayMoney('Not sure. Show one note at a time, or spread the coins on your hand');
       }
     } catch (e) {
       debugPrint('Money model error: $e');
       _moneyReady = false;
       _moneyFramesLeft = 0;
       _moneyResults = [];
+      _moneyQuietUntil = DateTime(2000);
       _speak('Money reading failed');
     }
   }
@@ -779,13 +931,19 @@ class _DetectionScreenState extends State<DetectionScreen> {
   Future<void> _readRoom() async {
     final c = _controller;
     if (_roomBusy || c == null) return;
+    if (_moneyMode) return; // money mode: nothing else (Dec 23)
+    _stopOthers();            // room mode: cut speech, stop the rest (Dec 23)
     _roomBusy = true;
-    _speak('Reading room number');
+    _roomQuietUntil = DateTime.now().add(const Duration(seconds: 20)); // safety: ends after 20 s at most
+    final ticket = ++_roomTicket;
+    _speak('Reading room number', urgent: true);
     try {
       final number = await _room.readFromPhoto(c);
+      if (ticket != _roomTicket) return; // a money check started meanwhile
       _sayRoom(number);
       _roomBusy = false;
     } catch (e) {
+      if (ticket != _roomTicket) return; // a money check started meanwhile
       debugPrint('Room photo failed, reading live frames instead: $e');
       _roomFrameTries = 3; // _checkRoomFrame finishes the job; _roomBusy stays true until then
     }
@@ -796,11 +954,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
     if (_roomFrameTries <= 0 || _roomFrameReading) return;
     _roomFrameReading = true;
     _roomFrameTries--;
+    final ticket = _roomTicket;
     try {
       _room
           .readFromFrame(image, _controller!.description.sensorOrientation)
           .then((number) {
         _roomFrameReading = false;
+        if (ticket != _roomTicket) return; // a money check started meanwhile
         if (number != null || _roomFrameTries <= 0) {
           _roomFrameTries = 0;
           _roomBusy = false;
@@ -819,17 +979,23 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _roomFrameReading = false;
     _roomFrameTries = 0;
     _roomBusy = false;
+    _roomQuietUntil = DateTime(2000);
     _speak('Room number reading failed');
   }
 
   void _sayRoom(String? number) {
-    _speak(number != null
-        ? RoomReader.spoken(number)
-        : 'No room number found. Step back and face the sign');
+    _roomQuietUntil = DateTime.now().add(const Duration(seconds: 4)); // not cut; then all restarts
+    _speak(
+        number != null ? RoomReader.spoken(number) : 'No room number found. Step back and face the sign',
+        urgent: true);
   }
 
   // ---------- Volume keys ----------
   Future<void> _onKey(MethodCall call) async {
+    // Money mode (Dec 23): only the money keys work until the answer has been said
+    if (_moneyMode && call.method != 'volumeDownShort' && call.method != 'volumeDownDouble') return;
+    // Room mode: only the money keys (they stop the room reading) work until the number is said
+    if (_roomMode && call.method != 'volumeDownShort' && call.method != 'volumeDownDouble') return;
     if (call.method == 'volumeUpLong') {
       _describeObjects();
     } else if (call.method == 'volumeUpDouble') {
@@ -945,6 +1111,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
   @override
   void dispose() {
     ++_session;
+    _connectionRetry?.cancel();
     _keys.setMethodCallHandler(null);
     _http.close();
     _controller?.stopImageStream();
@@ -977,22 +1144,14 @@ class _DetectionScreenState extends State<DetectionScreen> {
                     fit: StackFit.expand,
                     children: [
                       CameraPreview(c),
-                      CustomPaint(painter: DepthOverlayPainter([..._results, ..._stairsResults, ..._campusResults], _distances)),
+                      CustomPaint(painter: DepthOverlayPainter(_forScreen([..._results, ..._stairsResults, ..._campusResults]), _distances,
+                          showDistance: _colabUrl != null)), // Dec 22: no Render -> names only
                       CustomPaint(painter: OverlayPainter(_handrailResults)),
                       CustomPaint(painter: OverlayPainter(_moneyResults)),
                     ],
                   ),
                 ),
               ),
-            Positioned(
-              bottom: 12,
-              right: 12,
-              child: FloatingActionButton(
-                onPressed: _connecting ? null : _showColabSettings,
-                tooltip: 'Colab server settings',
-                child: const Icon(Icons.settings),
-              ),
-            ),
             Positioned(
               top: 0,
               left: 0,
@@ -1003,7 +1162,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
-                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Colab connected' : 'Enter Colab URL')}',
+                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Render connected' : 'Connecting to Render')}',
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),

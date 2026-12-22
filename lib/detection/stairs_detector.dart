@@ -1,4 +1,4 @@
-import 'yolo_detector.dart';
+﻿import 'yolo_detector.dart';
 
 /// Decides when to say "Stairs ahead".
 /// - Speaks only when stairs were found in 2 of the last 3 stairs checks

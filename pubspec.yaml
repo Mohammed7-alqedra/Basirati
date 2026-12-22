@@ -1,5 +1,5 @@
 ﻿name: baseerte_ai
-description: "Basirati detection, stairs direction, currency, room OCR and Colab depth"
+description: "Basirati detection, stairs direction, currency, room OCR and Render depth"
 publish_to: 'none'
 version: 1.2.0+3
 
@@ -17,6 +17,7 @@ dependencies:
   image: ^4.5.4
   google_mlkit_text_recognition: ^0.15.1
   vibration: ^3.1.3 # danger-zone vibration (Nawal)
+  audioplayers: ^6.8.1 # warning beep played with the vibration (Nawal)
 
 dev_dependencies:
   flutter_test:
@@ -28,12 +29,12 @@ flutter:
   assets:
     - assets/yolo11n.tflite
     - assets/labels.txt
-    - assets/campus13_float32.tflite
-    - assets/campus13_labels.txt
+    - assets/campus14_float32.tflite
+    - assets/campus14_labels.txt
     - assets/helper_float32.tflite
     - assets/helper_labels.txt
     - assets/currency_float32.tflite
     - assets/currency_labels.txt
     - assets/stairsdir_float32.tflite
     - assets/stairsdir_labels.txt
-
+    - assets/sounds/warning_beep.wav

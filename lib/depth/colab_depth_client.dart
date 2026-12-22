@@ -19,6 +19,7 @@ class DepthEstimate {
     this.dangerTier,
     this.direction,
     this.shouldVibrate = false,
+    this.isObstacle = false,
   });
 
   final String label;
@@ -30,6 +31,8 @@ class DepthEstimate {
   final String? direction;
   /// Server's should_vibrate (confirmed in 2 of 3 replies + critical) AND an obstacle (Nawal).
   final bool shouldVibrate;
+  /// Dec 22: the object is an obstacle (person, chair, table, stairs...), sent back by the server as received.
+  final bool isObstacle;
 
   bool get isNear => switch (dangerTier) {
         'critical' || 'warning' => true,
@@ -76,6 +79,23 @@ DepthEstimate? estimateForObject(
       best = estimate;
     }
   }
+  if (best != null) return best;
+  // Dec 22: the reply is for a frame 1-3 s old, so a box that moved a bit no longer overlaps.
+  // Same name and centres closer than 12% of the picture -> the same object.
+  var bestGap = 0.12 * 0.12;
+  for (final estimate in estimates) {
+    if (estimate.label != detection.label ||
+        now.difference(estimate.measuredAt) > maxAge) {
+      continue;
+    }
+    final dx = (detection.left + detection.right - estimate.left - estimate.right) / 2;
+    final dy = (detection.top + detection.bottom - estimate.top - estimate.bottom) / 2;
+    final gap = dx * dx + dy * dy;
+    if (gap < bestGap) {
+      bestGap = gap;
+      best = estimate;
+    }
+  }
   return best;
 }
 
@@ -96,7 +116,7 @@ class ColabDepthClient {
     final data = jsonDecode(response.body);
     if (data is! Map || data['depth_model'] == null ||
         data['yolo_in_colab'] != false) {
-      throw StateError('Not a compatible depth-only server.');
+      throw StateError('Not a compatible depth-only Render server.');
     }
   }
 
@@ -135,7 +155,7 @@ class ColabDepthClient {
     }
     final payload = jsonDecode(response.body);
     if (payload is! Map || payload['detections'] is! List) {
-      throw const FormatException('Invalid distance response from server');
+      throw const FormatException('Invalid distance response from Render');
     }
     return parseDepthEstimates(payload['detections'], DateTime.now());
   }
@@ -202,6 +222,7 @@ List<DepthEstimate> parseDepthEstimates(Object? values, DateTime measuredAt) {
       // a slow server forgets objects after 3 s, so its confirmation can never happen.
       shouldVibrate: item['isObstacle'] == true &&
           (item['should_vibrate'] == true || item['danger_tier'] == 'critical'),
+      isObstacle: item['isObstacle'] == true,
     ));
   }
   return estimates;

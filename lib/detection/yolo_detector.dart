@@ -59,11 +59,13 @@ class YoloDetector {
   };
 
   // INFO OBJECTS – said only when the user asks "what's in front of me?":
-  // bottle, cup, toilet, tv (spoken as "screen"), laptop, mouse, keyboard, cell phone,
-  // sink, refrigerator, book, clock
+  // bottle, cup, toilet (needs 0.7, see main.dart), tv (spoken as "screen"), laptop, mouse,
+  // keyboard, cell phone, sink, clock
   // (microwave 68 removed: on campus it was a first-aid box on the wall)
+  // (refrigerator 72 removed Dec 21: it was said on the elevator door at 90%)
+  // (book 73 removed Dec 23: a banknote in the hand was called "book")
   static const Set<int> infoClasses = {
-    39, 41, 61, 62, 63, 64, 66, 67, 71, 72, 73, 74
+    39, 41, 61, 62, 63, 64, 66, 67, 71, 74
   };
 
   final double confThreshold;
