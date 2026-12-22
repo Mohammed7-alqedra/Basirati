@@ -96,7 +96,7 @@ class ColabDepthClient {
     final data = jsonDecode(response.body);
     if (data is! Map || data['depth_model'] == null ||
         data['yolo_in_colab'] != false) {
-      throw StateError('Not a compatible depth-only Render server.');
+      throw StateError('Not a compatible depth-only server.');
     }
   }
 
@@ -135,7 +135,7 @@ class ColabDepthClient {
     }
     final payload = jsonDecode(response.body);
     if (payload is! Map || payload['detections'] is! List) {
-      throw const FormatException('Invalid distance response from Render');
+      throw const FormatException('Invalid distance response from server');
     }
     return parseDepthEstimates(payload['detections'], DateTime.now());
   }

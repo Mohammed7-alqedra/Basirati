@@ -51,8 +51,6 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // Volume keys come from android/.../MainActivity.kt through this channel.
   static const _keys = MethodChannel('basirati/keys');
 
-  static const _renderUrl = 'https://basirati-depth-test.onrender.com';
-  Timer? _connectionRetry;
   bool _connecting = false;
   final _http = http.Client();
   late final ColabDepthClient _depthClient = ColabDepthClient(_http);
@@ -173,38 +171,61 @@ class _DetectionScreenState extends State<DetectionScreen> {
     _keys.setMethodCallHandler(_onKey);
     _start();
     unawaited(_vibration.init());
-    unawaited(_connectRender());
   }
 
-  Future<void> _connectRender() async {
-    if (!mounted || _connecting || _colabUrl != null) return;
-    _connectionRetry?.cancel();
+  Future<void> _showColabSettings() async {
+    if (_connecting) return;
+    String entered = _colabUrl ?? '';
+    final result = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Colab distance server'),
+        content: TextFormField(
+          initialValue: entered,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          decoration: const InputDecoration(labelText: 'Colab URL', hintText: 'https://...trycloudflare.com'),
+          onChanged: (value) => entered = value,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, ''), child: const Text('Disconnect')),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, entered), child: const Text('Connect')),
+        ],
+      ),
+    );
+    if (!mounted || result == null) return;
+    final url = result.trim().replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(url);
+    if (url.isNotEmpty && (uri == null || !['http', 'https'].contains(uri.scheme) || uri.host.isEmpty || uri.hasQuery || uri.hasFragment)) {
+      setState(() => _colabWarning = 'Enter a valid server URL.');
+      return;
+    }
+    final session = ++_session;
+    unawaited(_vibration.reset());
     setState(() {
-      _connecting = true;
-      _colabWarning = 'Connecting to Render…';
+      _colabUrl = null;
+      _distances = const [];
+      _connecting = url.isNotEmpty;
+      _colabWarning = url.isEmpty ? 'Colab disconnected' : 'Connecting to Colab…';
     });
+    if (url.isEmpty) return;
     try {
-      await _depthClient.checkHealth(_renderUrl);
-      if (!mounted) return;
-      ++_session;
+      await _depthClient.checkHealth(url);
+      if (!mounted || session != _session) return;
       setState(() {
-        _colabUrl = _renderUrl;
+        _colabUrl = url;
         _colabWarning = null;
-        _distances = const [];
       });
-      unawaited(_vibration.testPulse()); // one short buzz = connected + vibration works
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _colabWarning = 'Render unavailable. Retrying automatically…');
-      _connectionRetry = Timer(const Duration(seconds: 5), () {
-        unawaited(_connectRender());
-      });
+      unawaited(_vibration.testPulse());
+    } catch (error) {
+      if (mounted && session == _session) {
+        setState(() => _colabWarning = 'Colab connection failed: $error');
+      }
     } finally {
-      if (mounted) setState(() => _connecting = false);
+      if (mounted && session == _session) setState(() => _connecting = false);
     }
   }
-
-
 
   Future<void> _start() async {
     try {
@@ -340,10 +361,6 @@ class _DetectionScreenState extends State<DetectionScreen> {
           _colabWarning = 'Distance server: $error';
           _colabUrl = null;
           _distances = const [];
-        });
-        _connectionRetry?.cancel();
-        _connectionRetry = Timer(const Duration(seconds: 5), () {
-          unawaited(_connectRender());
         });
       }
     } finally {
@@ -928,7 +945,6 @@ class _DetectionScreenState extends State<DetectionScreen> {
   @override
   void dispose() {
     ++_session;
-    _connectionRetry?.cancel();
     _keys.setMethodCallHandler(null);
     _http.close();
     _controller?.stopImageStream();
@@ -969,6 +985,15 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 ),
               ),
             Positioned(
+              bottom: 12,
+              right: 12,
+              child: FloatingActionButton(
+                onPressed: _connecting ? null : _showColabSettings,
+                tooltip: 'Colab server settings',
+                child: const Icon(Icons.settings),
+              ),
+            ),
+            Positioned(
               top: 0,
               left: 0,
               right: 0,
@@ -978,7 +1003,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
-                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Render connected' : 'Connecting to Render')}',
+                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Colab connected' : 'Enter Colab URL')}',
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),
