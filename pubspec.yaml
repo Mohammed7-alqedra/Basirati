@@ -1,7 +1,7 @@
 ﻿name: baseerte_ai
 description: "Basirati detection, stairs direction, currency, room OCR and Render depth"
 publish_to: 'none'
-version: 1.2.0+3
+version: 1.2.1+4
 
 environment:
   sdk: ^3.13.7

@@ -310,7 +310,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
       }
       final results =
           _detector.detect(image, _controller!.description.sensorOrientation);
-      final freshCampus = _checkStairs(image);
+      final freshCampus = _checkStairs(image, results);
       // Campus model runs on every 3rd frame: upload on those frames so stairs, trash bins,
       // cones... get a distance (and vibration) too, not only COCO objects.
       final campusFrame = !_stairsReady || _frameCount % 3 == 1;
@@ -330,7 +330,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
       final now = DateTime.now();
       final sent = [...cleaned, ...freshCampus];
       if (mounted && url != null && campusFrame && sent.isNotEmpty && !_uploading &&
-          now.difference(_lastUpload) >= const Duration(milliseconds: 1800)) {
+          now.difference(_lastUpload) >= _uploadEvery) {
         _uploading = true;
         _lastUpload = now;
         unawaited(_requestDistances(image, _controller!.description.sensorOrientation,
@@ -342,6 +342,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
       _busy = false;
     }
   }
+
+  // Dec 28: one upload every 1 s (was 1.8 s) for faster warnings; still never two at the same time.
+  static const _uploadEvery = Duration(milliseconds: 1000);
+  // Dec 28: Render reply time (photo taken -> distances back), shown on the screen with the average.
+  int? _lastReplyMs;
+  int _replyCount = 0;
+  int _replySumMs = 0;
 
   Future<void> _requestDistances(
     CameraImage frame,
@@ -360,6 +367,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
         detections: sent,
       );
       if (!mounted || session != _session || _colabUrl != baseUrl) return;
+      final replyMs = DateTime.now().difference(capturedAt).inMilliseconds;
+      _lastReplyMs = replyMs;
+      _replyCount++;
+      _replySumMs += replyMs;
       // Don't apply old measurements to a live, moving camera picture.
       if (DateTime.now().difference(capturedAt) >
           const Duration(seconds: 6)) {
@@ -371,8 +382,10 @@ class _DetectionScreenState extends State<DetectionScreen> {
         return;
       }
       // Vibration (Nawal): a confirmed obstacle is in the danger zone.
-      _vibration.onServerReply(distances.any((d) => d.shouldVibrate));
-      _sayDanger(distances); // Dec 22: after the beep, say what it is, where and how far
+      // Dec 28: vibration + beep + speech only for obstacles AHEAD, and the same object again only
+      // when it came at least 30 cm closer (see _sayDanger). Stairs keep their own warnings.
+      final buzz = _sayDanger(distances); // after the beep, say what it is, where and how far
+      _vibration.onServerReply(buzz);
       setState(() {
         _distances = distances;
         _colabWarning = null;
@@ -398,12 +411,13 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   /// Campus model runs on every 3rd frame: stairs + 8 campus objects.
   /// Any error turns this check off; the rest of the app keeps working.
-  List<Detection> _checkStairs(CameraImage image) {
+  List<Detection> _checkStairs(CameraImage image, [List<Detection> coco = const []]) {
     if (!_stairsReady) return const [];
     _frameCount++;
     if (_frameCount % 3 != 1) return const [];
     try {
-      final all = _campus.detect(image, _controller!.description.sensorOrientation);
+      final all = _dropFalseTables(
+          _campusStrictFilter(_campus.detect(image, _controller!.description.sensorOrientation)), coco);
       _stairsResults = all.where((d) => d.label == 'stairs').toList();
       _campusResults = _remember(_campusMemory, all.where((d) => d.label != 'stairs').toList());
       // direction model: when campus9 sees stairs, and during the tilt check (then it also
@@ -422,6 +436,39 @@ class _DetectionScreenState extends State<DetectionScreen> {
       _campusResults = [];
       debugPrint('Campus model error: $e');
       return const [];
+    }
+  }
+
+  // Dec 28: campus classes that need a higher score. "wet floor sign" was said on yellow things
+  // (the measuring tape, 68-90%) and on blurry floor (44-58%), and real signs are rare on campus,
+  // so it needs 0.75 (the other campus classes 0.4).
+  static const _campusStrict = {'wet floor sign': 0.75};
+
+  List<Detection> _campusStrictFilter(List<Detection> boxes) =>
+      boxes.where((d) => d.score >= (_campusStrict[d.label] ?? 0)).toList();
+
+  /// Part of box [a] that lies inside box [b] (0..1).
+  double _insideOf(Detection a, Detection b) {
+    final w = (a.right < b.right ? a.right : b.right) - (a.left > b.left ? a.left : b.left);
+    final h = (a.bottom < b.bottom ? a.bottom : b.bottom) - (a.top > b.top ? a.top : b.top);
+    if (w <= 0 || h <= 0) return 0;
+    final area = a.width * a.height;
+    return area > 0 ? (w * h) / area : 0;
+  }
+
+  /// Dec 28: campus14 sometimes calls the metal base of an office chair (or a jacket) "table".
+  /// A campus "table" is removed only when 70% or more of its box is inside a COCO chair or person box.
+  /// A real lecturer's desk is wider than the chair / person at it, so it is kept.
+  List<Detection> _dropFalseTables(List<Detection> campus, List<Detection> coco) {
+    try {
+      final holders = coco.where((c) => c.label == 'chair' || c.label == 'person').toList();
+      if (holders.isEmpty) return campus;
+      return campus
+          .where((d) => d.label != 'table' || !holders.any((h) => _insideOf(d, h) >= 0.7))
+          .toList();
+    } catch (e) {
+      debugPrint('Table check error: $e');
+      return campus;
     }
   }
 
@@ -591,20 +638,38 @@ class _DetectionScreenState extends State<DetectionScreen> {
 
   // ---------- Danger speech (added Dec 22) ----------
   /// critical (1.5 m or closer; it vibrates and beeps): right after the beep (800 ms) the app says
-  /// what it is, where and how far: "Chair ahead, 1 meter". It cuts other speech (safety).
-  /// warning (1.5 to 3 m): the same sentence, no vibration or beep, and only when nothing else is
+  /// what it is and how far: "Chair ahead, 1.27 meters". It cuts other speech (safety).
+  /// warning (1.5 to 2 m): the same sentence, no vibration or beep, and only when nothing else is
   /// being said, so it never cuts the stairs, money or room number.
-  /// Only the closest obstacle; the same object (name + side) at most every 5 s (critical) or
-  /// every 10 s (warning). Stairs are left out: they have their own warning.
-  final Map<String, DateTime> _dangerSaid = {};
-  final Map<String, DateTime> _warningSaid = {};
+  /// Dec 28: only obstacles straight AHEAD (left / right: nothing), only the closest one, and the
+  /// same object again only when it came 30 cm closer. Stairs have their own spoken warning.
+  // Dec 28: an object is announced again only when it is at least this much closer than when it
+  // was last announced (critical or warning). It is forgotten after 5 s without danger.
+  static const _closerBy = 0.3; // metres
+  final Map<String, double> _alertMeters = {};
+  final Map<String, DateTime> _alertSeen = {};
 
-  String _distanceWords(double meters) {
-    final half = (meters * 2).round() / 2; // 1.2 -> 1, 1.3 -> 1.5, 2.2 -> 2
-    if (meters < 0.95) return 'less than 1 meter';
-    if (half == half.roundToDouble()) return half.round() == 1 ? '1 meter' : '${half.round()} meters';
-    return '$half meters';
+  bool _isNewOrCloser(String key, double meters, DateTime now) {
+    _alertSeen[key] = now;
+    final last = _alertMeters[key];
+    if (last != null && meters > last - _closerBy) return false;
+    _alertMeters[key] = meters;
+    return true;
   }
+
+  void _forgetOldAlerts(DateTime now) {
+    final gone = _alertSeen.entries
+        .where((e) => now.difference(e.value) > const Duration(seconds: 5))
+        .map((e) => e.key)
+        .toList();
+    for (final k in gone) {
+      _alertSeen.remove(k);
+      _alertMeters.remove(k);
+    }
+  }
+
+  // Dec 28: the distance is said exactly as calculated (2 decimals, same as on the screen), no rounding.
+  String _distanceWords(double meters) => '${meters.toStringAsFixed(2)} meters';
 
   String _obstacleSentence(DepthEstimate d) {
     final where = switch (d.direction) {
@@ -616,41 +681,42 @@ class _DetectionScreenState extends State<DetectionScreen> {
     return '$name $where, ${_distanceWords(d.meters)}';
   }
 
-  void _sayDanger(List<DepthEstimate> distances) {
+  /// Returns true when the phone should vibrate + beep now (a new or closer critical obstacle ahead).
+  bool _sayDanger(List<DepthEstimate> distances) {
     try {
       final now = DateTime.now();
-      _dangerSaid.removeWhere((_, t) => now.difference(t) > const Duration(seconds: 30));
-      _warningSaid.removeWhere((_, t) => now.difference(t) > const Duration(seconds: 30));
-      final critical = distances.where((d) => d.shouldVibrate && d.label != 'stairs').toList()
+      _forgetOldAlerts(now);
+      // Critical: only obstacles straight ahead (stairs: any side, they vibrate but have their own speech)
+      final critical = distances
+          .where((d) => d.shouldVibrate && (d.direction == 'ahead' || d.label == 'stairs'))
+          .toList()
         ..sort((a, b) => a.meters.compareTo(b.meters));
       if (critical.isNotEmpty) {
         final d = critical.first;
-        final key = '${d.label}|${d.direction}';
-        final last = _dangerSaid[key];
-        if (last != null && now.difference(last) < const Duration(seconds: 5)) return;
-        _dangerSaid[key] = now;
-        final text = _obstacleSentence(d);
-        Future.delayed(const Duration(milliseconds: 900), () {
-          if (mounted) _speak(text, urgent: true); // after the beep; safety message
-        });
-        return;
+        if (!_isNewOrCloser(d.label, d.meters, now)) return false;
+        if (d.label != 'stairs') {
+          final text = _obstacleSentence(d);
+          Future.delayed(const Duration(milliseconds: 900), () {
+            if (mounted) _speak(text, urgent: true); // after the beep; safety message
+          });
+        }
+        return true;
       }
+      // Warning (1.5 to 2 m): sentence only, only straight ahead, never cuts other speech
       final warning = distances
-          .where((d) => d.isObstacle && d.dangerTier == 'warning' && d.meters <= 2.0 && d.label != 'stairs')
+          .where((d) => d.isObstacle && d.dangerTier == 'warning' && d.meters <= 2.0 &&
+              d.label != 'stairs' && d.direction == 'ahead')
           .toList()
         ..sort((a, b) => a.meters.compareTo(b.meters));
-      if (warning.isEmpty) return;
-      if (_urgentSpeaking || _normalSpeaking != null) return; // never cut other speech
+      if (warning.isEmpty) return false;
+      if (_urgentSpeaking || _normalSpeaking != null) return false;
       final d = warning.first;
-      final key = '${d.label}|${d.direction}';
-      final last = _warningSaid[key];
-      if (last != null && now.difference(last) < const Duration(seconds: 10)) return;
-      final lastCritical = _dangerSaid[key];
-      if (lastCritical != null && now.difference(lastCritical) < const Duration(seconds: 5)) return;
-      _warningSaid[key] = now;
+      if (!_isNewOrCloser(d.label, d.meters, now)) return false;
       _speak(_obstacleSentence(d));
+      return false;
     } catch (e) {
       debugPrint('Danger speech error: $e');
+      return false;
     }
   }
 
@@ -664,7 +730,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
   // (at 0.7 a real bench was often missed: its score goes up and down between frames).
   // toilet (Dec 21): wrong at 0.41 (trash bin) and 0.49 (window sill), so it needs 0.7.
   // (refrigerator is not checked any more, see yolo_detector.dart)
-  static const _cocoStrict = {'toilet'};
+  // Dec 28: toilet removed from the classes; sink now needs 0.7 (it was said wrongly in a phone test).
+  static const _cocoStrict = {'sink'};
   /// 3) A real bench often stands under a railing (it was removed by rule 1). So a "bench" is
   ///    removed by a handrail box only when the two boxes are almost the same box (IoU 0.5+),
   ///    which is the case where COCO calls the handrail itself "bench".
@@ -689,6 +756,14 @@ class _DetectionScreenState extends State<DetectionScreen> {
         if (d.label == 'person' && d.score < 0.5) return false;
         if (d.label == 'bench' && d.score < 0.5) return false;
         if (d.label == 'bench' && _stairsAlert.active) return false;
+        // Dec 28: "bench" was said on an office chair and on a desk. On campus a bench does not stand
+        // at a chair or table, so a bench that is 70% or more inside a chair / table box is removed.
+        if (d.label == 'bench' &&
+            [...coco.where((c) => c.label == 'chair' || c.label == 'table'),
+             ..._campusResults.where((c) => c.label == 'table' || c.label == 'student chair')]
+                .any((o) => !identical(o, d) && _insideOf(d, o) >= 0.7)) {
+          return false;
+        }
         return true;
       }).toList();
     } catch (e) {
@@ -1019,7 +1094,8 @@ class _DetectionScreenState extends State<DetectionScreen> {
     final groups = <String, int>{};
     for (final d in results) {
       final estimate = estimateForObject(d, _distances, DateTime.now());
-      final meters = estimate == null ? '' : ', about ${estimate.meters.toStringAsFixed(1)} meters';
+      // Dec 28: exact distance, 2 decimals, no rounding (same as the danger speech and the screen)
+      final meters = estimate == null ? '' : ', ${estimate.meters.toStringAsFixed(2)} meters';
       final key = '${d.label}|${d.direction}$meters';
       groups[key] = (groups[key] ?? 0) + 1;
     }
@@ -1162,7 +1238,7 @@ class _DetectionScreenState extends State<DetectionScreen> {
                 // Hidden from TalkBack: it changes many times per second (team info only).
                 child: ExcludeSemantics(
                   child: Text(
-                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Render connected' : 'Connecting to Render')}',
+                    '$_status\n${_colabWarning ?? (_colabUrl != null ? 'Render connected${_lastReplyMs == null ? '' : ' · reply $_lastReplyMs ms (avg ${_replySumMs ~/ _replyCount} ms)'}' : 'Connecting to Render')}',
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                   ),
                 ),

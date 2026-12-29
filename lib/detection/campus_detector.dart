@@ -12,7 +12,7 @@ import 'yolo_detector.dart';
 ///  - helper model (assets/helper_float32.tflite, 640, room sign + handrail; we use the handrail)
 /// The number of classes and the input size are read from the model and the labels file,
 /// so the 10-class and the 9-class campus model both work without changing code.
-/// Uses the same detection pipeline as YoloDetector.
+/// Uses the same detection approach as YoloDetector.
 class CampusDetector {
   /// Square crop instead of squeezing (added). The camera image is tall (e.g. 720 x 1280);
   /// squeezing it into a square made every object half as tall (round coins became ovals,

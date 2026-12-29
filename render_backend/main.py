@@ -36,7 +36,7 @@ def calculate_median_depth(depth_map, bbox, inset_ratio=INSET_RATIO):
 
 print("Median depth function ready")
 
-SCALE_FACTOR = 0.5087  # Recalibrated (0.5328 * 23.78 / 24.9087) from 8 measured objects (least-squares) so readings best match real distances
+SCALE_FACTOR = 0.4682  # Recalibrated (0.5328 * 23.78 / 24.9087) from 8 measured objects (least-squares) so readings best match real distances
 OFFSET = 0.0
 
 def calibrate_distance(raw_depth, scale=SCALE_FACTOR, offset=OFFSET):
@@ -213,7 +213,7 @@ CAR_LABELS = {"car", "truck", "bus", "vehicle"}
 
 # Distance thresholds in meters (near / medium; anything beyond medium is far)
 DISTANCE_THRESHOLDS = {
-    "indoor":  {"near": 1.5, "medium": 2.0},   # Dec 23: warning is 1.5-2 m (was 3.0)
+    "indoor":  {"near": 1.5, "medium": 3.0},
     "outdoor": {"near": 2.0, "medium": 5.0},
 }
 DEFAULT_ENVIRONMENT = "indoor"

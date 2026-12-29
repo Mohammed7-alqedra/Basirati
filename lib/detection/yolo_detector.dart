@@ -52,20 +52,24 @@ class YoloDetector {
   double _cropX0 = 0, _cropY0 = 0, _cropW = 1, _cropH = 1;
 
   // OBSTACLES – warned about while the user walks:
-  // person, bicycle, car, motorcycle, bus, truck, bench, backpack,
-  // handbag, suitcase, chair, couch, potted plant, dining table (spoken as "table")
+  // person, bicycle, car, bus, truck, bench, backpack,
+  // chair, couch, potted plant, dining table (spoken as "table")
+  // (motorcycle 3 and suitcase 28 removed Dec 28: both were said on office chairs; rare on campus)
+  // (handbag 26 moved to the information objects Dec 28: usually on a desk or a chair, so it should not
+  //  vibrate; a backpack stays an obstacle because it is often on the floor)
   static const Set<int> obstacleClasses = {
-    0, 1, 2, 3, 5, 7, 13, 24, 26, 28, 56, 57, 58, 60
+    0, 1, 2, 5, 7, 13, 24, 56, 57, 58, 60
   };
 
   // INFO OBJECTS – said only when the user asks "what's in front of me?":
-  // bottle, cup, toilet (needs 0.7, see main.dart), tv (spoken as "screen"), laptop, mouse,
+  // handbag (Dec 28), bottle, cup, tv (spoken as "screen"), laptop, mouse,
+  // (toilet 61 removed Dec 28: said at 0.81 on a white table next to a laptop; not needed on campus)
   // keyboard, cell phone, sink, clock
   // (microwave 68 removed: on campus it was a first-aid box on the wall)
   // (refrigerator 72 removed Dec 21: it was said on the elevator door at 90%)
   // (book 73 removed Dec 23: a banknote in the hand was called "book")
   static const Set<int> infoClasses = {
-    39, 41, 61, 62, 63, 64, 66, 67, 71, 74
+    26, 39, 41, 62, 63, 64, 66, 67, 71, 74
   };
 
   final double confThreshold;

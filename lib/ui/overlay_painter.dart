@@ -104,11 +104,21 @@ class DepthOverlayPainter extends CustomPainter {
       }
       final estimate = showDistance ? estimateForObject(d, estimates, now) : null;
       final direction = estimate?.direction ?? d.direction;
-      final distance = showDistance ? navigationLabel(estimate) : '';
-      if (distance == null) continue;
+      // Dec 28: red box + CRITICAL / WARNING only for obstacles (the ones that vibrate and are spoken).
+      // Information objects (laptop, keyboard, screen...) keep a grey box: name, score, side and the
+      // distance in grey ("0.67 m"), without CRITICAL / WARNING, because they never vibrate.
+      // Dec 28: an obstacle further than 2 m stays on the screen too (grey box + grey distance) instead of
+      // disappearing when its distance arrives. Only the screen changes: no speech, no vibration there.
+      final danger = (showDistance && d.isObstacle) ? navigationLabel(estimate) : null;
+      final isDanger = danger != null && danger.isNotEmpty; // CRITICAL, or WARNING up to 2 m
+      final String distance = !showDistance
+          ? ''
+          : (danger != null && danger.isNotEmpty)
+              ? danger
+              : (estimate == null ? '' : '${estimate.meters.toStringAsFixed(2)} m');
       final color = !showDistance
           ? const Color(0xFF4ADE80)
-          : estimate?.dangerTier == 'critical' || estimate?.dangerTier == 'warning'
+          : isDanger
               ? const Color(0xFFFF5252)
               : const Color(0xFFB0BEC5);
       canvas.drawRect(rect, boxPaint..color = color);
